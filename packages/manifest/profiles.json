@@ -1,7 +1,7 @@
 {
   "$schema": "./schema/manifest.schema.json",
   "version": 1,
-  "updated": "2026-11-29",
+  "updated": "2026-12-06",
   "notes": "Defaults follow the MVP spec. Only US or EU labs, only licenses free for commercial use. Entries with verified=false have registry names that still need checking against Ollama and Hugging Face.",
   "models": [
     {
@@ -180,17 +180,22 @@
     },
     {
       "id": "nemotron-3.5-super",
-      "displayName": "Nemotron 3.5 Super",
+      "displayName": "Nemotron 3.5 Super (120B, 12B active)",
       "vendor": "NVIDIA",
       "origin": "US",
-      "license": "OpenMDW-1.0",
+      "license": "OpenMDW-1.1",
       "roles": [
-        "agent"
+        "agent",
+        "chat"
       ],
       "fim": false,
       "toolCalling": true,
-      "sources": {},
-      "verified": false
+      "approxSizeGb": 79.0,
+      "sources": {
+        "ollama": "nemotron-3.5-super:120b"
+      },
+      "verified": true,
+      "notes": "Thinking model. Agent bake-off on an M4 Max 128 GB (2026-12-06): 5/5 tasks, 52-54 tok/s decode, about 80 GB resident at a 64K context. License checked 2026-12-05: OpenMDW-1.1, NVIDIA's own base model."
     },
     {
       "id": "inkling-small",
@@ -272,12 +277,15 @@
           ]
         },
         "chat": {
-          "model": "gpt-oss-120b"
+          "model": "nemotron-3.5-super",
+          "alternatives": [
+            "gpt-oss-120b"
+          ]
         },
         "agent": {
-          "model": "laguna-xs-2.1",
+          "model": "nemotron-3.5-super",
           "alternatives": [
-            "nemotron-3.5-super"
+            "laguna-xs-2.1"
           ]
         }
       }

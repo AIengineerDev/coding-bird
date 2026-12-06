@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { collect, createProvider, ProviderError, type Provider, type ProviderKind } from "../src/index.js";
+import { collect, createProvider, ProviderError, type ChatUsage, type Provider, type ProviderKind } from "../src/index.js";
 import { startMockServer, type MockServer } from "../src/testing/mock-server.js";
 
 let server: MockServer;
@@ -146,5 +146,36 @@ describe("hasModel", () => {
     server.requests.length = 0;
     await collect(provider("ollama").chat({ model: "chat-model", messages: [], contextTokens: 32768 }));
     expect(server.requests[0]).toMatchObject({ path: "/api/chat", body: { options: { num_ctx: 32768 } } });
+  });
+
+  it("ollama passes think and keep_alive, and reports thinking and usage separately from the reply", async () => {
+    const thinker = await startMockServer({ models: ["thinker"], chatReply: "Hi there.", thinkingReply: "Plan the greeting." });
+    try {
+      const p = createProvider({ kind: "ollama", baseUrl: thinker.url });
+      let thinking = "";
+      let usage: ChatUsage | undefined;
+      const reply = await collect(
+        p.chat({
+          model: "thinker",
+          messages: [{ role: "user", content: "hi" }],
+          think: true,
+          keepAlive: "30m",
+          onThinking: (d) => (thinking += d),
+          onUsage: (u) => (usage = u),
+        }),
+      );
+      expect(reply).toBe("Hi there.");
+      expect(thinking).toBe("Plan the greeting.");
+      expect(usage).toMatchObject({ promptTokens: 7, outputTokens: 2, tokensPerSecond: 2 });
+      expect(thinker.requests[0]).toMatchObject({ body: { think: true, keep_alive: "30m" } });
+
+      thinking = "";
+      await collect(p.chat({ model: "thinker", messages: [], think: false, onThinking: (d) => (thinking += d) }));
+      expect(thinking).toBe("");
+      expect(thinker.requests[1]).toMatchObject({ body: { think: false } });
+      expect(thinker.requests[1]?.body).not.toHaveProperty("keep_alive");
+    } finally {
+      await thinker.close();
+    }
   });
 });

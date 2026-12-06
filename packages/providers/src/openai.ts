@@ -12,7 +12,7 @@ import {
 } from "./types.js";
 
 interface ChatCompletionChunk {
-  choices?: { delta?: { content?: string | null } }[];
+  choices?: { delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null } }[];
   error?: { message?: string };
 }
 
@@ -52,7 +52,11 @@ export class OpenAICompatibleProvider implements Provider {
     );
     for await (const chunk of sse<ChatCompletionChunk>(res, this.ctx, req)) {
       if (chunk.error) throw new ProviderError("http_error", `${this.ctx.label}: ${chunk.error.message ?? "error"}`);
-      const delta = chunk.choices?.[0]?.delta?.content;
+      const d = chunk.choices?.[0]?.delta;
+      // vLLM, SGLang and LM Studio stream reasoning in a separate field.
+      const thinking = d?.reasoning_content ?? d?.reasoning;
+      if (thinking) req.onThinking?.(thinking);
+      const delta = d?.content;
       if (delta) yield delta;
     }
   }

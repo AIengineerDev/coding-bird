@@ -1,7 +1,8 @@
 import { getModel, pickProfile } from "@nct/manifest";
-import { hasModel, ProviderError } from "@nct/providers";
+import { hasModel } from "@nct/providers";
 import * as vscode from "vscode";
-import { apiKeySecretName } from "./config.js";
+import { CHAT_VIEW_ID, ChatViewProvider } from "./chat.js";
+import { apiKeySecretName, SECTION } from "./config.js";
 import { detectHardware } from "./hardware.js";
 import { initLogger, log } from "./logger.js";
 import { describe, Session } from "./session.js";
@@ -19,18 +20,21 @@ const SYSTEM_PROMPT =
 
 export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
   context.subscriptions.push(initLogger());
-  const session = new Session(context.secrets);
-  context.subscriptions.push(session);
 
   const hw = detectHardware();
   const profile = pickProfile(hw);
+  const profileChat = profile ? getModel(profile.surfaces.chat.model) : undefined;
   log.info(
     `Activated. Memory ${hw.memoryGb} GB${hw.appleSilicon ? ", Apple Silicon" : ""}; suggested profile: ${profile?.label ?? "hosted endpoint"}`,
   );
-  if (profile) {
-    const chat = getModel(profile.surfaces.chat.model);
-    log.info(`Profile default chat model: ${chat?.displayName ?? profile.surfaces.chat.model}`);
-  }
+  if (profile) log.info(`Profile default chat model: ${profileChat?.displayName ?? profile.surfaces.chat.model}`);
+
+  // The profile's model is the default only for Ollama, whose model names the manifest knows.
+  const session = new Session(context.secrets, () => {
+    const provider = vscode.workspace.getConfiguration(SECTION).get<string>("provider") ?? "ollama";
+    return { chatModel: provider === "ollama" ? profileChat?.sources.ollama : undefined };
+  });
+  context.subscriptions.push(session);
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.command = "newcodingtool.checkConnection";
@@ -44,8 +48,11 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
   renderStatus();
   context.subscriptions.push(status, session.onDidChange(() => renderStatus()));
 
-  const chatOutput = vscode.window.createOutputChannel("NewCodingTool Chat", "markdown");
-  context.subscriptions.push(chatOutput);
+  const chatView = new ChatViewProvider(context.extensionUri, session);
+  context.subscriptions.push(
+    chatView,
+    vscode.window.registerWebviewViewProvider(CHAT_VIEW_ID, chatView, { webviewOptions: { retainContextWhenHidden: true } }),
+  );
 
   const api: NewCodingToolApi = {
     ask: (prompt) =>
@@ -63,50 +70,10 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
   };
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("newcodingtool.ask", async () => {
-      const editor = vscode.window.activeTextEditor;
-      const selection = editor && !editor.selection.isEmpty ? editor.document.getText(editor.selection) : undefined;
-      const question = await vscode.window.showInputBox({
-        title: "Ask the model",
-        prompt: selection ? "Your question is sent with the selected code." : undefined,
-        placeHolder: "How do I…",
-        ignoreFocusOut: true,
-      });
-      if (!question) return;
-      const content = selection
-        ? `${question}\n\nSelected code from ${vscode.workspace.asRelativePath(editor!.document.uri)}:\n\`\`\`${editor!.document.languageId}\n${selection}\n\`\`\``
-        : question;
-
-      chatOutput.show(true);
-      chatOutput.appendLine(`\n## You\n\n${question}\n\n## ${session.settings.chatModel}\n`);
-      renderStatus("busy");
-      await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: "Waiting for the model…", cancellable: true },
-        async (_progress, token) => {
-          const ac = new AbortController();
-          token.onCancellationRequested(() => ac.abort());
-          try {
-            await session.chat(
-              [
-                { role: "system", content: SYSTEM_PROMPT },
-                { role: "user", content },
-              ],
-              (d) => chatOutput.append(d),
-              ac.signal,
-            );
-            chatOutput.appendLine("");
-            renderStatus();
-          } catch (err) {
-            if (err instanceof ProviderError && err.code === "aborted") {
-              chatOutput.appendLine("\n_(cancelled)_");
-              renderStatus();
-              return;
-            }
-            renderStatus("error", describe(err));
-            void showError(err);
-          }
-        },
-      );
+    vscode.commands.registerCommand("newcodingtool.ask", () => vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`)),
+    vscode.commands.registerCommand("newcodingtool.newChat", async () => {
+      await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
+      chatView.clear();
     }),
 
     vscode.commands.registerCommand("newcodingtool.testAutocomplete", async () => {

@@ -4,7 +4,7 @@ export type Surface = "autocomplete" | "chat" | "agent";
 export type Origin = "US" | "EU";
 
 /** Licenses that are free for commercial use with no revenue cap or separate agreement. */
-export const ALLOWED_LICENSES = ["Apache-2.0", "MIT", "OpenMDW-1.0"] as const;
+export const ALLOWED_LICENSES = ["Apache-2.0", "MIT", "OpenMDW-1.0", "OpenMDW-1.1"] as const;
 export type License = (typeof ALLOWED_LICENSES)[number];
 export const ALLOWED_ORIGINS: readonly Origin[] = ["US", "EU"];
 

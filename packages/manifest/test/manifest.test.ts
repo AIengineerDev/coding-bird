@@ -29,7 +29,7 @@ describe("bundled manifest", () => {
   it("uses only US or EU models with allowed licenses", () => {
     for (const m of BUNDLED_MANIFEST.models) {
       expect(["US", "EU"]).toContain(m.origin);
-      expect(["Apache-2.0", "MIT", "OpenMDW-1.0"]).toContain(m.license);
+      expect(["Apache-2.0", "MIT", "OpenMDW-1.0", "OpenMDW-1.1"]).toContain(m.license);
     }
   });
 });
@@ -68,6 +68,13 @@ describe("pickProfile", () => {
     [{ memoryGb: 4 }, undefined],
   ])("%o -> %s", (hw, expected) => {
     expect(pickProfile(hw)?.id).toBe(expected);
+  });
+
+  it("uses Nemotron 3.5 Super for chat and agent on the workstation profile", () => {
+    const ws = pickProfile({ memoryGb: 128, appleSilicon: true });
+    expect(ws?.surfaces.chat.model).toBe("nemotron-3.5-super");
+    expect(ws?.surfaces.agent.model).toBe("nemotron-3.5-super");
+    expect(getModel("nemotron-3.5-super")?.sources.ollama).toBe("nemotron-3.5-super:120b");
   });
 
   it("finds models by id", () => {

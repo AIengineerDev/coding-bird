@@ -6,24 +6,62 @@
   "publisher": "newcodingtool",
   "license": "MIT",
   "private": true,
-  "engines": { "vscode": "^1.95.0" },
-  "categories": ["AI", "Programming Languages"],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages"
+  ],
   "main": "./dist/extension.cjs",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "commands": [
-      { "command": "newcodingtool.ask", "title": "Ask the Model", "category": "NewCodingTool" },
-      { "command": "newcodingtool.testAutocomplete", "title": "Test Autocomplete at Cursor", "category": "NewCodingTool" },
-      { "command": "newcodingtool.checkConnection", "title": "Check Model Connection", "category": "NewCodingTool" },
-      { "command": "newcodingtool.setApiKey", "title": "Set API Key for Endpoint", "category": "NewCodingTool" },
-      { "command": "newcodingtool.showLogs", "title": "Show Logs", "category": "NewCodingTool" }
+      {
+        "command": "newcodingtool.ask",
+        "title": "Open Chat",
+        "category": "NewCodingTool",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "newcodingtool.newChat",
+        "title": "New Chat",
+        "category": "NewCodingTool",
+        "icon": "$(add)"
+      },
+      {
+        "command": "newcodingtool.testAutocomplete",
+        "title": "Test Autocomplete at Cursor",
+        "category": "NewCodingTool"
+      },
+      {
+        "command": "newcodingtool.checkConnection",
+        "title": "Check Model Connection",
+        "category": "NewCodingTool"
+      },
+      {
+        "command": "newcodingtool.setApiKey",
+        "title": "Set API Key for Endpoint",
+        "category": "NewCodingTool"
+      },
+      {
+        "command": "newcodingtool.showLogs",
+        "title": "Show Logs",
+        "category": "NewCodingTool"
+      }
     ],
     "configuration": {
       "title": "NewCodingTool",
       "properties": {
         "newcodingtool.provider": {
           "type": "string",
-          "enum": ["ollama", "llamacpp", "openai"],
+          "enum": [
+            "ollama",
+            "llamacpp",
+            "openai"
+          ],
           "enumDescriptions": [
             "Ollama on this machine or another one",
             "llama.cpp llama-server",
@@ -39,14 +77,24 @@
         },
         "newcodingtool.chat.model": {
           "type": "string",
-          "default": "gpt-oss:20b",
-          "description": "Model name for chat, as the backend knows it (for Ollama, the tag shown by `ollama list`)."
+          "default": "",
+          "markdownDescription": "Model name for chat, as the backend knows it (for Ollama, the tag shown by `ollama list`). Leave empty to use your hardware profile's default (Nemotron 3.5 Super on a 64 GB+ Mac)."
         },
         "newcodingtool.chat.contextTokens": {
           "type": "number",
           "default": 32768,
           "minimum": 2048,
           "description": "Context window for chat, in tokens. Larger windows use much more memory; Ollama would otherwise pick its own default, which can be 256K tokens and tens of GB."
+        },
+        "newcodingtool.chat.think": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let thinking models (such as Nemotron) reason before answering. The reasoning shows in a collapsible section of the chat panel. Ollama only."
+        },
+        "newcodingtool.chat.keepAlive": {
+          "type": "string",
+          "default": "30m",
+          "markdownDescription": "How long Ollama keeps the chat model in memory after a message, e.g. `30m`, `2h` or `-1` for always. Large models take 20 seconds or more to load."
         },
         "newcodingtool.autocomplete.model": {
           "type": "string",
@@ -60,6 +108,33 @@
           "description": "Timeout for non-streaming requests. Streaming chat replies may take longer."
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "newcodingtool",
+          "title": "NewCodingTool",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "newcodingtool": [
+        {
+          "type": "webview",
+          "id": "newcodingtool.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "newcodingtool.newChat",
+          "when": "view == newcodingtool.chat",
+          "group": "navigation"
+        }
+      ]
     }
   },
   "scripts": {

@@ -14,9 +14,15 @@ import {
 export const CHAT_TIMEOUT_MS = 600_000;
 
 interface OllamaChatChunk {
-  message?: { content?: string };
+  message?: { content?: string; thinking?: string };
   done?: boolean;
   error?: string;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  /** Nanoseconds. */
+  eval_duration?: number;
+  /** Nanoseconds. */
+  load_duration?: number;
 }
 
 interface OllamaGenerateResponse {
@@ -46,6 +52,8 @@ export class OllamaProvider implements Provider {
         model: req.model,
         messages: req.messages,
         stream: true,
+        ...(req.think !== undefined ? { think: req.think } : {}),
+        ...(req.keepAlive ? { keep_alive: req.keepAlive } : {}),
         options: options(req),
       },
       { signal: req.signal, timeoutMs: req.timeoutMs ?? CHAT_TIMEOUT_MS },
@@ -53,9 +61,20 @@ export class OllamaProvider implements Provider {
     );
     for await (const chunk of ndjson<OllamaChatChunk>(res, this.ctx, req)) {
       if (chunk.error) throw new ProviderError("http_error", `Ollama: ${chunk.error}`);
+      const thinking = chunk.message?.thinking;
+      if (thinking) req.onThinking?.(thinking);
       const delta = chunk.message?.content;
       if (delta) yield delta;
-      if (chunk.done) return;
+      if (chunk.done) {
+        req.onUsage?.({
+          promptTokens: chunk.prompt_eval_count,
+          outputTokens: chunk.eval_count,
+          tokensPerSecond:
+            chunk.eval_count && chunk.eval_duration ? chunk.eval_count / (chunk.eval_duration / 1e9) : undefined,
+          loadMs: chunk.load_duration !== undefined ? chunk.load_duration / 1e6 : undefined,
+        });
+        return;
+      }
     }
   }
 

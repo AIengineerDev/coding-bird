@@ -41,9 +41,14 @@ suite(live ? "Phase 0 gate (live model)" : "Extension (mock backend)", () => {
 
   test("registers its commands", async () => {
     const all = await vscode.commands.getCommands(true);
-    for (const c of ["newcodingtool.ask", "newcodingtool.checkConnection", "newcodingtool.testAutocomplete", "newcodingtool.setApiKey"]) {
+    for (const c of ["newcodingtool.ask", "newcodingtool.newChat", "newcodingtool.checkConnection", "newcodingtool.testAutocomplete", "newcodingtool.setApiKey"]) {
       assert.ok(all.includes(c), `${c} is registered`);
     }
+  });
+
+  test("opens the chat panel", async () => {
+    await vscode.commands.executeCommand("newcodingtool.ask");
+    await vscode.commands.executeCommand("newcodingtool.newChat");
   });
 
   test("connects to the backend", async () => {

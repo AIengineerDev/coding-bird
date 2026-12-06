@@ -2,7 +2,7 @@
 
 A local-first AI coding assistant for VS Code that runs only open-weight models from US and EU labs, under licenses that are free for commercial use.
 
-Status: **phase 0 (foundations)**. The extension connects to Ollama, a llama.cpp server or any OpenAI-compatible endpoint, and answers a chat question. Autocomplete, the chat panel, inline edit and agent mode follow in phases 1 to 3.
+Status: **phase 0 (foundations)**. The extension connects to Ollama, a llama.cpp server or any OpenAI-compatible endpoint, and has a chat panel in the activity bar (multi-turn, streaming, collapsible thinking for reasoning models, tokens/s per reply). Autocomplete, inline edit and agent mode follow in phases 1 to 3.
 
 ## Layout
 
@@ -33,7 +33,7 @@ ollama pull gpt-oss:20b
 code --install-extension apps/vscode/newcodingtool.vsix
 ```
 
-In VS Code run **NewCodingTool: Check Model Connection**, then **NewCodingTool: Ask the Model**. Settings live under `newcodingtool.*` (provider, endpoint, chat model, autocomplete model). API keys for hosted endpoints are stored with **NewCodingTool: Set API Key for Endpoint** in VS Code's secret storage.
+In VS Code run **NewCodingTool: Check Model Connection**, then open the NewCodingTool icon in the activity bar (or **NewCodingTool: Open Chat**). With `chat.model` left empty, the model comes from the hardware profile: Nemotron 3.5 Super (`ollama pull nemotron-3.5-super:120b`, 79 GB) on a 64 GB+ Mac. Settings live under `newcodingtool.*` (provider, endpoint, chat model, context size, thinking, keep-alive, autocomplete model). API keys for hosted endpoints are stored with **NewCodingTool: Set API Key for Endpoint** in VS Code's secret storage.
 
 Phase 0 gate, against the real model:
 

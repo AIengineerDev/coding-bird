@@ -9,7 +9,10 @@ describe("readSettings", () => {
       provider: "ollama",
       endpoint: "http://127.0.0.1:11434",
       chatModel: "gpt-oss:20b",
+      chatModelFromProfile: false,
       chatContextTokens: 32768,
+      chatThink: true,
+      chatKeepAlive: "30m",
       autocompleteModel: "",
       timeoutMs: 120_000,
     });
@@ -26,6 +29,22 @@ describe("readSettings", () => {
     expect(s.endpoint).toBe("http://box:11434");
     expect(s.timeoutMs).toBe(5_000);
     expect(s.chatModel).toBe("gpt-oss:20b");
+  });
+
+  it("uses the hardware profile's chat model unless the user set one", () => {
+    const profile = { chatModel: "nemotron-3.5-super:120b" };
+    expect(readSettings(reader({}), profile)).toMatchObject({ chatModel: "nemotron-3.5-super:120b", chatModelFromProfile: true });
+    expect(readSettings(reader({ "chat.model": "devstral-small-2" }), profile)).toMatchObject({
+      chatModel: "devstral-small-2",
+      chatModelFromProfile: false,
+    });
+  });
+
+  it("reads thinking and keep-alive options", () => {
+    expect(readSettings(reader({ "chat.think": false, "chat.keepAlive": " 5m " }))).toMatchObject({
+      chatThink: false,
+      chatKeepAlive: "5m",
+    });
   });
 
   it("keys API keys per endpoint", () => {

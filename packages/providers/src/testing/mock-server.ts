@@ -10,6 +10,8 @@ export interface MockServerOptions {
   models?: string[];
   /** Reply text for chat; streamed in word-sized chunks. */
   chatReply?: string;
+  /** Reasoning text streamed before the reply, as a thinking model would. */
+  thinkingReply?: string;
   /** Text returned for FIM requests. */
   fimReply?: string;
   /** Delay before each streamed chunk, in ms. */
@@ -58,12 +60,20 @@ export async function startMockServer(opts: MockServerOptions = {}): Promise<Moc
       case "POST /api/chat": {
         if (unknownModel) return json(res, 404, { error: `model "${model}" not found, try pulling it first` });
         res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const thinks = (body as { think?: boolean } | undefined)?.think !== false;
+        for (const t of opts.thinkingReply && thinks ? opts.thinkingReply.split(/(?<= )/) : []) {
+          await sleep(opts.chunkDelayMs);
+          if (res.destroyed) return;
+          res.write(`${JSON.stringify({ message: { role: "assistant", content: "", thinking: t }, done: false })}\n`);
+        }
         for (const w of words) {
           await sleep(opts.chunkDelayMs);
           if (res.destroyed) return;
           res.write(`${JSON.stringify({ message: { role: "assistant", content: w }, done: false })}\n`);
         }
-        res.end(`${JSON.stringify({ message: { role: "assistant", content: "" }, done: true })}\n`);
+        res.end(
+          `${JSON.stringify({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: 7, eval_count: words.length, eval_duration: 1e9 })}\n`,
+        );
         return;
       }
       case "POST /api/generate":

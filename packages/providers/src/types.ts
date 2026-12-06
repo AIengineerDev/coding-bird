@@ -27,6 +27,26 @@ export interface ChatRequest extends RequestOptions {
   stop?: string[];
   /** Context window to allocate. Ollama otherwise picks a large default that can cost tens of GB. */
   contextTokens?: number;
+  /**
+   * Reasoning ("thinking") for models that support it. Leave undefined to use the model's default.
+   * Ollama only; OpenAI-compatible servers decide this themselves.
+   */
+  think?: boolean;
+  /** How long Ollama keeps the model loaded after the request, e.g. "30m". Ollama only. */
+  keepAlive?: string;
+  /** Receives reasoning text, which arrives separately from the reply for thinking models. */
+  onThinking?: (delta: string) => void;
+  /** Receives token counts and speed once the reply is complete, when the backend reports them. */
+  onUsage?: (usage: ChatUsage) => void;
+}
+
+export interface ChatUsage {
+  promptTokens?: number;
+  outputTokens?: number;
+  /** Decode speed measured by the backend, in tokens per second. */
+  tokensPerSecond?: number;
+  /** Time the backend spent loading the model, in milliseconds. */
+  loadMs?: number;
 }
 
 export interface FimRequest extends RequestOptions {
