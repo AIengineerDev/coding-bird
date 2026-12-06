@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+*.vsix
+.vscode-test/
+*.tsbuildinfo
+coverage/
+evals/results/
+.DS_Store
+apps/vscode/README.md
+apps/vscode/LICENSE

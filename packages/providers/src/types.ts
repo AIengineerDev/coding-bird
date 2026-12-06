@@ -1,0 +1,98 @@
+/**
+ * Provider layer: one interface over every inference backend the extension can talk to.
+ * Surfaces (autocomplete, chat, inline edit, agent) only ever see `Provider`.
+ */
+
+export type ProviderKind = "ollama" | "llamacpp" | "openai";
+
+export type ChatRole = "system" | "user" | "assistant";
+
+export interface ChatMessage {
+  role: ChatRole;
+  content: string;
+}
+
+export interface RequestOptions {
+  /** Cancels the request, e.g. on a new keystroke or when the user closes the panel. */
+  signal?: AbortSignal;
+  /** Overrides the provider's default timeout for this request, in milliseconds. */
+  timeoutMs?: number;
+}
+
+export interface ChatRequest extends RequestOptions {
+  model: string;
+  messages: ChatMessage[];
+  temperature?: number;
+  maxTokens?: number;
+  stop?: string[];
+  /** Context window to allocate. Ollama otherwise picks a large default that can cost tens of GB. */
+  contextTokens?: number;
+}
+
+export interface FimRequest extends RequestOptions {
+  model: string;
+  /** Code before the cursor. */
+  prefix: string;
+  /** Code after the cursor. */
+  suffix: string;
+  temperature?: number;
+  maxTokens?: number;
+  stop?: string[];
+}
+
+export interface FimResult {
+  text: string;
+  /** Wall-clock latency of the request, measured by the client. */
+  latencyMs: number;
+}
+
+export interface HealthResult {
+  ok: boolean;
+  /** Server version when the backend reports one. */
+  version?: string;
+  detail?: string;
+}
+
+export interface Provider {
+  readonly kind: ProviderKind;
+  readonly baseUrl: string;
+  /** Streams the assistant reply as text deltas. */
+  chat(req: ChatRequest): AsyncIterable<string>;
+  /** Fill-in-the-middle completion for autocomplete. */
+  fim(req: FimRequest): Promise<FimResult>;
+  /** Names of the models the backend can serve right now. */
+  listModels(opts?: RequestOptions): Promise<string[]>;
+  health(opts?: RequestOptions): Promise<HealthResult>;
+}
+
+export interface ProviderConfig {
+  kind: ProviderKind;
+  /** e.g. http://127.0.0.1:11434 for Ollama, http://127.0.0.1:8080 for llama.cpp, https://host/v1 for OpenAI-compatible. */
+  baseUrl: string;
+  apiKey?: string;
+  /** Default timeout per request in milliseconds. */
+  timeoutMs?: number;
+  /** Injected for tests; defaults to globalThis.fetch. */
+  fetch?: typeof fetch;
+}
+
+export type ProviderErrorCode =
+  | "unreachable"
+  | "timeout"
+  | "aborted"
+  | "model_not_found"
+  | "unauthorized"
+  | "http_error"
+  | "bad_response";
+
+export class ProviderError extends Error {
+  constructor(
+    readonly code: ProviderErrorCode,
+    message: string,
+    readonly status?: number,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = "ProviderError";
+  }
+}

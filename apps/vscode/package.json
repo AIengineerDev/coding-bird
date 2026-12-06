@@ -1,0 +1,84 @@
+{
+  "name": "newcodingtool-vscode",
+  "displayName": "NewCodingTool",
+  "description": "Local-first AI coding assistant powered only by open-weight models from US and EU labs.",
+  "version": "0.0.1",
+  "publisher": "newcodingtool",
+  "license": "MIT",
+  "private": true,
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["AI", "Programming Languages"],
+  "main": "./dist/extension.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "newcodingtool.ask", "title": "Ask the Model", "category": "NewCodingTool" },
+      { "command": "newcodingtool.testAutocomplete", "title": "Test Autocomplete at Cursor", "category": "NewCodingTool" },
+      { "command": "newcodingtool.checkConnection", "title": "Check Model Connection", "category": "NewCodingTool" },
+      { "command": "newcodingtool.setApiKey", "title": "Set API Key for Endpoint", "category": "NewCodingTool" },
+      { "command": "newcodingtool.showLogs", "title": "Show Logs", "category": "NewCodingTool" }
+    ],
+    "configuration": {
+      "title": "NewCodingTool",
+      "properties": {
+        "newcodingtool.provider": {
+          "type": "string",
+          "enum": ["ollama", "llamacpp", "openai"],
+          "enumDescriptions": [
+            "Ollama on this machine or another one",
+            "llama.cpp llama-server",
+            "Any OpenAI-compatible endpoint (vLLM, SGLang, LM Studio, a hosted provider)"
+          ],
+          "default": "ollama",
+          "description": "Which inference backend to talk to."
+        },
+        "newcodingtool.endpoint": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Base URL of the backend. Leave empty for the default: `http://127.0.0.1:11434` (Ollama), `http://127.0.0.1:8080` (llama.cpp), `http://127.0.0.1:8000/v1` (OpenAI-compatible, include `/v1`)."
+        },
+        "newcodingtool.chat.model": {
+          "type": "string",
+          "default": "gpt-oss:20b",
+          "description": "Model name for chat, as the backend knows it (for Ollama, the tag shown by `ollama list`)."
+        },
+        "newcodingtool.chat.contextTokens": {
+          "type": "number",
+          "default": 32768,
+          "minimum": 2048,
+          "description": "Context window for chat, in tokens. Larger windows use much more memory; Ollama would otherwise pick its own default, which can be 256K tokens and tens of GB."
+        },
+        "newcodingtool.autocomplete.model": {
+          "type": "string",
+          "default": "",
+          "description": "Fill-in-the-middle base model for autocomplete, as the backend knows it."
+        },
+        "newcodingtool.requestTimeoutSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 5,
+          "description": "Timeout for non-streaming requests. Streaming chat replies may take longer."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "build:tests": "node esbuild.mjs --tests",
+    "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
+    "package": "cp ../../README.md ../../LICENSE . && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository -o newcodingtool.vsix"
+  },
+  "devDependencies": {
+    "@nct/manifest": "workspace:*",
+    "@nct/providers": "workspace:*",
+    "@types/mocha": "^10.0.10",
+    "@types/vscode": "~1.95.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "mocha": "^11.0.0"
+  }
+}
