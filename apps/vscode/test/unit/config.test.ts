@@ -15,6 +15,7 @@ describe("readSettings", () => {
       chatKeepAlive: "30m",
       chatAgent: true,
       chatMaxSteps: 40,
+      chatPermissions: "ask",
       autocompleteModel: "",
       timeoutMs: 120_000,
     });

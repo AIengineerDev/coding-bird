@@ -2,9 +2,9 @@
  * Read-only tools the chat model calls to look at the open workspace: files, search and git.
  * Plain Node (no `vscode` import) so the unit tests can run them against a temporary repository.
  */
-import { execFile } from "node:child_process";
-import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ToolSpec } from "@nct/providers";
 
 export interface ToolOutput {
@@ -16,6 +16,23 @@ export interface ToolOutput {
   summary: string;
 }
 
+/**
+ * How the tools read and write files. VS Code supplies one that sees unsaved editor text and writes
+ * through WorkspaceEdit, so the user can undo the model's edits; the default uses the disk directly.
+ */
+export interface FileAccess {
+  /** The file's current text if an editor has it open, else undefined (the tools then read the disk). */
+  openText?(abs: string): string | undefined;
+  write(abs: string, text: string): Promise<void>;
+}
+
+export const diskAccess: FileAccess = {
+  async write(abs, text) {
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, text);
+  },
+};
+
 export interface WorkspaceToolsOptions {
   /** Absolute path of the workspace folder the tools work in. */
   root: string;
@@ -23,6 +40,11 @@ export interface WorkspaceToolsOptions {
   gitPath?: string;
   /** Most characters one tool result may hand the model. */
   maxResultChars?: number;
+  /** Offer edit_file, write_file and run_command. Default false: read-only. */
+  write?: boolean;
+  files?: FileAccess;
+  /** Shell for run_command. Default: $SHELL, else /bin/sh. */
+  shell?: string;
 }
 
 /** Directories never worth listing or searching, for workspaces without git to say what is ignored. */
@@ -154,6 +176,51 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+export const WRITE_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "edit_file",
+    description:
+      "Replace old_text with new_text in a file. old_text must match the file exactly (indentation included, without the line numbers read_file adds) and occur exactly once; include a few surrounding lines to make it unique. Read the file first.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to the workspace root." },
+        old_text: { type: "string", description: "Exact text to replace." },
+        new_text: { type: "string", description: "Replacement text." },
+      },
+      required: ["path", "old_text", "new_text"],
+    },
+  },
+  {
+    name: "write_file",
+    description: "Create a file, or replace a whole file. Prefer edit_file for changes to existing files.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to the workspace root." },
+        content: { type: "string", description: "The complete file content." },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "run_command",
+    description:
+      "Run a shell command in the workspace root and get its exit code and output, e.g. the project's lint, type-check or test scripts. Not interactive: commands that wait for input fail. Don't commit, push or deploy unless the user asked.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The command line, e.g. 'npm run lint' or 'npx vitest run src/foo.test.ts'." },
+        timeout_seconds: { type: "integer", description: "Default 120, at most 600." },
+      },
+      required: ["command"],
+    },
+  },
+];
+
+/** Tools that change the workspace or run code. They go through the user's approval. */
+export const MUTATING_TOOLS = new Set(WRITE_TOOL_SPECS.map((t) => t.name));
+
 export interface GitInfo {
   branch: string | undefined;
   /** e.g. "origin/main" or "main". */
@@ -172,14 +239,20 @@ export class WorkspaceTools {
   private readonly maxChars: number;
   private isGit: boolean | undefined;
   private fileCache: { at: number; files: string[] } | undefined;
+  private readonly access: FileAccess;
+  private readonly shell: string;
+  readonly specs: ToolSpec[];
+  readonly canWrite: boolean;
 
   constructor(opts: WorkspaceToolsOptions) {
     this.root = resolve(opts.root);
     this.gitPath = opts.gitPath || "git";
     this.maxChars = opts.maxResultChars ?? 24_000;
+    this.access = opts.files ?? diskAccess;
+    this.shell = opts.shell || process.env.SHELL || "/bin/sh";
+    this.canWrite = opts.write === true;
+    this.specs = this.canWrite ? [...TOOL_SPECS, ...WRITE_TOOL_SPECS] : TOOL_SPECS;
   }
-
-  readonly specs = TOOL_SPECS;
 
   /** Runs one tool call. Never throws for a bad call: the error goes back to the model as text. */
   async run(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutput> {
@@ -199,8 +272,15 @@ export class WorkspaceTools {
           return await this.gitLog(str(args.range), str(args.path), int(args.max_count));
         case "git_show":
           return await this.gitShow(req(args.commit, "commit"), str(args.path));
+        case "edit_file":
+        case "write_file":
+        case "run_command":
+          if (!this.canWrite) return fail(`${name} is not available: this conversation is read-only.`);
+          if (name === "edit_file") return await this.editFile(req(args.path, "path"), raw(args.old_text, "old_text"), raw(args.new_text, "new_text"));
+          if (name === "write_file") return await this.writeFile(req(args.path, "path"), raw(args.content, "content"));
+          return await this.runCommand(req(args.command, "command"), int(args.timeout_seconds), signal);
         default:
-          return fail(`There is no tool named "${name}". Available: ${TOOL_SPECS.map((t) => t.name).join(", ")}.`);
+          return fail(`There is no tool named "${name}". Available: ${this.specs.map((t) => t.name).join(", ")}.`);
       }
     } catch (err) {
       return fail(err instanceof Error ? err.message : String(err));
@@ -260,7 +340,8 @@ export class WorkspaceTools {
     if (!info) return fail(`${rel} does not exist. Use list_files or search to find the right path.`);
     if (info.isDirectory()) return fail(`${rel} is a folder. Use list_files with path "${rel}".`);
     if (info.size > MAX_FILE_BYTES) return fail(`${rel} is ${Math.round(info.size / 1e6)} MB, too big to read. Use search instead.`);
-    const buf = await readFile(abs);
+    const open = this.access.openText?.(abs);
+    const buf = open === undefined ? await readFile(abs) : Buffer.from(open, "utf8");
     if (isBinary(buf)) return fail(`${rel} is a binary file.`);
     const all = buf.toString("utf8").split("\n");
     if (all.at(-1) === "") all.pop();
@@ -330,6 +411,142 @@ export class WorkspaceTools {
       text: this.clip(hits.join("\n") + more),
       summary: `${total} match${total === 1 ? "" : "es"} in ${matchedFiles} file${matchedFiles === 1 ? "" : "s"}`,
     };
+  }
+
+  // ---------- changes ----------
+
+  /** Current text of a file inside the workspace, preferring unsaved editor text. */
+  async currentText(abs: string): Promise<string | undefined> {
+    const open = this.access.openText?.(abs);
+    if (open !== undefined) return open;
+    return readFile(abs, "utf8").catch(() => undefined);
+  }
+
+  /** Checks an edit without making it: the new text, or an error. Used for the approval preview too. */
+  async planEdit(path: string, oldText: string, newText: string): Promise<{ abs: string; rel: string; before: string; after: string }> {
+    const abs = await this.resolve(path);
+    const rel = this.rel(abs);
+    if (isSensitive(rel)) throw new Error(`${rel} may hold secrets, so it can't be edited through this tool.`);
+    const before = await this.currentText(abs);
+    if (before === undefined) throw new Error(`${rel} does not exist. Use write_file to create it.`);
+    if (oldText === "") throw new Error("old_text is empty. Use write_file to replace a whole file.");
+    let count = before.split(oldText).length - 1;
+    let from = oldText;
+    let to = newText;
+    if (count === 0 && before.includes("\r\n") && !oldText.includes("\r\n")) {
+      // The model writes \n; the file uses \r\n.
+      from = oldText.replace(/\n/g, "\r\n");
+      to = newText.replace(/\n/g, "\r\n");
+      count = before.split(from).length - 1;
+    }
+    if (count === 0) {
+      const norm = (t: string) => t.replace(/\s+/g, " ").trim();
+      const first = norm(oldText.split("\n").find((l) => l.trim()) ?? "");
+      const hit = first ? before.split("\n").findIndex((l) => norm(l) === first) : -1;
+      const hint =
+        hit >= 0
+          ? ` Its first line matches line ${hit + 1} apart from whitespace: copy the exact indentation from read_file, without the line numbers.`
+          : " Read the file again: it may have changed.";
+      throw new Error(`old_text was not found in ${rel}.${hint}`);
+    }
+    if (count > 1) throw new Error(`old_text occurs ${count} times in ${rel}. Include more surrounding lines so it occurs once.`);
+    const at = before.indexOf(from);
+    return { abs, rel, before, after: before.slice(0, at) + to + before.slice(at + from.length) };
+  }
+
+  private async editFile(path: string, oldText: string, newText: string): Promise<ToolOutput> {
+    const plan = await this.planEdit(path, oldText, newText);
+    await this.access.write(plan.abs, plan.after);
+    this.fileCache = undefined;
+    const removed = oldText.split("\n").length;
+    const added = newText.split("\n").length;
+    return { ok: true, text: `Edited ${plan.rel}: replaced ${removed} line(s) with ${added}.`, summary: `-${removed} +${added} lines` };
+  }
+
+  /** Checks a whole-file write without making it. */
+  async planWrite(path: string): Promise<{ abs: string; rel: string; before: string | undefined }> {
+    const abs = await this.resolve(path);
+    const rel = this.rel(abs);
+    if (isSensitive(rel)) throw new Error(`${rel} may hold secrets, so it can't be written through this tool.`);
+    const info = await stat(abs).catch(() => undefined);
+    if (info?.isDirectory()) throw new Error(`${rel} is a folder.`);
+    return { abs, rel, before: await this.currentText(abs) };
+  }
+
+  private async writeFile(path: string, content: string): Promise<ToolOutput> {
+    const plan = await this.planWrite(path);
+    await this.access.write(plan.abs, content);
+    this.fileCache = undefined;
+    const lines = content.split("\n").length;
+    return {
+      ok: true,
+      text: `${plan.before === undefined ? "Created" : "Replaced"} ${plan.rel} (${lines} lines).`,
+      summary: `${plan.before === undefined ? "created" : "replaced"}, ${lines} lines`,
+    };
+  }
+
+  private runCommand(command: string, timeoutSeconds: number | undefined, signal?: AbortSignal): Promise<ToolOutput> {
+    const timeout = Math.min(Math.max(timeoutSeconds ?? 120, 1), 600) * 1000;
+    const started = Date.now();
+    return new Promise((done) => {
+      const child = spawn(this.shell, ["-c", command], {
+        cwd: this.root,
+        // Own process group, so a timeout or Stop kills the command's children too (e.g. a test runner's workers).
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          CI: "1",
+          NO_COLOR: "1",
+          FORCE_COLOR: "0",
+          PAGER: "cat",
+          GIT_PAGER: "cat",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+      });
+      let out = "";
+      const add = (b: Buffer) => {
+        out += b.toString("utf8");
+        // Keep memory bounded on chatty commands; the head and the tail are what matter.
+        if (out.length > 4_000_000) out = out.slice(0, 1_000_000) + "\n[…]\n" + out.slice(-2_000_000);
+      };
+      child.stdout.on("data", add);
+      child.stderr.on("data", add);
+      let killedBy: string | undefined;
+      const kill = (why: string) => {
+        killedBy ??= why;
+        try {
+          if (child.pid) process.kill(-child.pid, "SIGTERM");
+        } catch {
+          child.kill("SIGTERM");
+        }
+        setTimeout(() => {
+          try {
+            if (child.pid) process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }, 3_000).unref();
+      };
+      const timer = setTimeout(() => kill(`timed out after ${timeout / 1000} s`), timeout);
+      const onAbort = () => kill("stopped by the user");
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const finish = (code: number | null, sig: string | null, error?: Error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.fileCache = undefined;
+        const secs = ((Date.now() - started) / 1000).toFixed(1);
+        const status = error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
+        const body = headTail(stripAnsi(out).trimEnd(), this.maxChars);
+        done({
+          ok: !error && !killedBy && code === 0,
+          text: `$ ${command}\n${status} (${secs} s)\n${body || "(no output)"}`,
+          summary: `${status}, ${secs} s`,
+        });
+      };
+      child.on("error", (e) => finish(null, null, e));
+      child.on("close", (code, sig) => finish(code, sig));
+    });
   }
 
   // ---------- git ----------
@@ -504,7 +721,7 @@ export class WorkspaceTools {
     const abs = resolve(this.root, input);
     if (!this.inside(abs)) throw new Error(`${p} is outside the workspace. Paths are relative to the workspace root.`);
     // A symlink inside the workspace may point outside it.
-    const real = await realpath(abs).catch(() => abs);
+    const real = await realpathOfExisting(abs);
     const realRoot = await realpath(this.root).catch(() => this.root);
     if (real !== realRoot && !real.startsWith(realRoot + sep)) throw new Error(`${p} points outside the workspace.`);
     return abs;
@@ -537,6 +754,40 @@ function req(v: unknown, name: string): string {
   const s = str(v);
   if (!s) throw new Error(`The ${name} argument is required.`);
   return s;
+}
+
+/** A string argument that may be empty (e.g. new_text when deleting). */
+function raw(v: unknown, name: string): string {
+  if (typeof v !== "string") throw new Error(`The ${name} argument is required and must be a string.`);
+  return v;
+}
+
+/** realpath of the path, or of its nearest existing parent for a file that does not exist yet. */
+async function realpathOfExisting(abs: string): Promise<string> {
+  let rest = "";
+  let p = abs;
+  for (;;) {
+    try {
+      return join(await realpath(p), rest);
+    } catch {
+      const parent = dirname(p);
+      if (parent === p) return abs;
+      rest = join(basename(p), rest);
+      p = parent;
+    }
+  }
+}
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+/** Keeps the start and the end of long output: commands put the summary and the errors there. */
+function headTail(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const head = Math.floor(max * 0.3);
+  const tail = max - head;
+  return `${s.slice(0, head)}\n[… ${s.length - max} characters cut …]\n${s.slice(-tail)}`;
 }
 
 function int(v: unknown): number | undefined {

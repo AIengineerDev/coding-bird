@@ -99,7 +99,7 @@
         "newcodingtool.chat.agent": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Let the chat model read the open workspace by itself: list, read and search files, and look at git status, the branch diff and the log. It also loads the workspace's own instructions (`CLAUDE.md`, `AGENTS.md`, Copilot and Cursor rules, `CONTRIBUTING.md`) into the conversation. Read-only: it can't edit files or run commands. Needs a model with tool calling."
+          "markdownDescription": "Let the chat model read the open workspace by itself: list, read and search files, and look at git status, the branch diff and the log. It also loads the workspace's own instructions (`CLAUDE.md`, `AGENTS.md`, Copilot and Cursor rules, `CONTRIBUTING.md`) into the conversation. Editing and commands are governed by `chat.permissions`. Needs a model with tool calling."
         },
         "newcodingtool.chat.maxSteps": {
           "type": "number",
@@ -107,6 +107,23 @@
           "minimum": 1,
           "maximum": 200,
           "description": "Most tool-calling steps the chat model may take for one message before it has to answer."
+        },
+        "newcodingtool.chat.permissions": {
+          "type": "string",
+          "enum": [
+            "readOnly",
+            "ask",
+            "autoEdit",
+            "auto"
+          ],
+          "enumDescriptions": [
+            "Read only: the model can read and search, but not edit files or run commands",
+            "Ask first: every edit and command waits for your OK in the chat panel",
+            "Auto-edit: edits apply straight away; commands wait for your OK",
+            "Auto: edits and commands run straight away, except risky commands (push, deploy, rm -rf, sudo, network), which always ask"
+          ],
+          "default": "ask",
+          "markdownDescription": "Whether the chat model may edit files and run commands in the workspace, and what waits for your OK. Edits go through VS Code, so in a file open in the editor you can undo them with Cmd+Z."
         },
         "newcodingtool.autocomplete.model": {
           "type": "string",

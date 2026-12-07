@@ -8,6 +8,7 @@
   const model = $("model");
   const think = $("think");
   const sel = $("sel");
+  const perm = $("perm");
   const meta = $("meta");
 
   let busy = false;
@@ -215,6 +216,34 @@
         row.querySelector(".tool-out").textContent = m.output;
         break;
       }
+      case "approval": {
+        const row = current && current.tools.get(m.id);
+        if (!row) break;
+        const card = document.createElement("div");
+        card.className = `approval${m.risky ? " risky" : ""}`;
+        card.dataset.id = m.id;
+        const what = m.kind === "edit" ? "edits" : "commands";
+        card.innerHTML =
+          `<div class="approval-title"></div><pre class="approval-body"></pre>` +
+          (m.risky ? `<div class="approval-warn">This command can publish, delete or reach the network. It always needs your OK.</div>` : "") +
+          `<div class="approval-actions"><button data-d="allow">${m.kind === "edit" ? "Apply" : "Run"}</button>` +
+          (m.risky ? "" : `<button data-d="always" class="secondary">Allow all ${what} in this chat</button>`) +
+          `<button data-d="deny" class="secondary">Decline</button></div>`;
+        card.querySelector(".approval-title").textContent = m.title;
+        card.querySelector(".approval-body").textContent = m.body;
+        row.after(card);
+        card.querySelector("button").focus();
+        scrollDown();
+        break;
+      }
+      case "approvalDone": {
+        const card = log.querySelector(`.approval[data-id="${CSS.escape(m.id)}"]`);
+        if (!card) break;
+        const label = { allow: "Approved", always: "Approved for this chat", deny: "Declined" }[m.decision] || m.decision;
+        card.querySelector(".approval-actions").outerHTML = `<div class="approval-result ${m.decision}">${label}</div>`;
+        if (m.decision !== "deny") card.querySelector(".approval-body").remove();
+        break;
+      }
       case "notice":
         if (current) {
           const n = document.createElement("div");
@@ -269,6 +298,8 @@
       .map((n) => `<option value="${escapeHtml(n)}"${n === state.model ? " selected" : ""}>${escapeHtml(n)}</option>`)
       .join("");
     think.checked = state.think;
+    perm.value = state.permissions;
+    perm.disabled = !state.agent;
     const warn = state.available ? "" : ` · <span class="warn">not pulled: run ollama pull ${escapeHtml(state.model)}</span>`;
     meta.innerHTML =
       `${escapeHtml(state.endpoint)} · context ${Math.round(state.contextTokens / 1024)}K` +
@@ -305,9 +336,15 @@
   $("new").addEventListener("click", () => vscode.postMessage({ type: "clear" }));
   model.addEventListener("change", () => vscode.postMessage({ type: "setModel", model: model.value }));
   think.addEventListener("change", () => vscode.postMessage({ type: "setThink", think: think.checked }));
+  perm.addEventListener("change", () => vscode.postMessage({ type: "setPermissions", permissions: perm.value }));
   log.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
+    const card = btn.closest(".approval");
+    if (card) {
+      if (btn.dataset.d) vscode.postMessage({ type: "approve", id: card.dataset.id, decision: btn.dataset.d });
+      return;
+    }
     const code = btn.closest(".code")?.querySelector("code")?.textContent ?? "";
     if (btn.classList.contains("copy")) {
       navigator.clipboard.writeText(code);

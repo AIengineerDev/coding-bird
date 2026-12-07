@@ -1,4 +1,5 @@
 import { DEFAULT_BASE_URLS, type ProviderKind } from "@nct/providers";
+import { PERMISSIONS, type Permissions } from "./agent/approval.js";
 
 export const SECTION = "newcodingtool";
 
@@ -18,6 +19,8 @@ export interface Settings {
   chatAgent: boolean;
   /** Most model calls with tools for one message before the model must answer. */
   chatMaxSteps: number;
+  /** Whether the agent may edit files and run commands, and which of those wait for the user's OK. */
+  chatPermissions: Permissions;
   autocompleteModel: string;
   timeoutMs: number;
 }
@@ -47,6 +50,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const think = cfg.get<boolean>("chat.think");
   const agent = cfg.get<boolean>("chat.agent");
   const steps = cfg.get<number>("chat.maxSteps");
+  const perms = cfg.get<string>("chat.permissions");
   return {
     provider,
     endpoint: endpoint.replace(/\/+$/, ""),
@@ -57,6 +61,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 40,
+    chatPermissions: (PERMISSIONS as string[]).includes(perms ?? "") ? (perms as Permissions) : "ask",
     autocompleteModel: (cfg.get<string>("autocomplete.model") ?? "").trim(),
     timeoutMs: Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 120) * 1000,
   };

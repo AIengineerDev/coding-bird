@@ -270,3 +270,57 @@ pre.tool-out {
   color: var(--vscode-editorWarning-foreground);
   margin: 4px 0;
 }
+
+/* ---------- approvals ---------- */
+#perm {
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  border: 1px solid var(--vscode-dropdown-border);
+  padding: 2px 2px;
+  font-size: 0.9em;
+}
+.approval {
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 3px;
+  background: var(--vscode-editorWidget-background);
+}
+.approval.risky {
+  border-color: var(--vscode-editorWarning-foreground);
+}
+.approval-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+pre.approval-body {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0 0 6px;
+  padding: 4px 6px;
+  background: var(--vscode-textCodeBlock-background);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+  white-space: pre;
+}
+.approval-warn {
+  color: var(--vscode-editorWarning-foreground);
+  font-size: 0.9em;
+  margin-bottom: 6px;
+}
+.approval-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.approval-actions button.secondary {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+.approval-result {
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+}
+.approval-result.deny {
+  color: var(--vscode-editorError-foreground);
+}

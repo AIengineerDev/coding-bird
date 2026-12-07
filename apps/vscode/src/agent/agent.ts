@@ -16,7 +16,7 @@ import type { GitInfo, ToolOutput } from "./workspace.js";
 
 export interface ToolRunner {
   specs: ToolSpec[];
-  run(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutput>;
+  run(name: string, args: Record<string, unknown>, signal?: AbortSignal, callId?: string): Promise<ToolOutput>;
 }
 
 export interface AgentEvents {
@@ -140,7 +140,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       toolCalls++;
       events.onToolCall?.(call);
       const out: ToolOutput = call.arguments
-        ? await tools.run(call.name, call.arguments, signal)
+        ? await tools.run(call.name, call.arguments, signal, call.id)
         : {
             ok: false,
             text: `Error: the arguments are not a JSON object: ${call.rawArguments.slice(0, 300)}`,
@@ -194,20 +194,34 @@ export interface PromptContext {
   fileCount: number;
   standards: Standards;
   toolsEnabled: boolean;
+  /** The model has edit_file, write_file and run_command. */
+  canWrite?: boolean;
   date: string;
 }
 
 export function systemPrompt(c: PromptContext): string {
-  const intro = c.toolsEnabled
-    ? `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
+  const intro = !c.toolsEnabled
+    ? `You are a coding assistant inside VS Code. The model in use can't call tools, so you can't read the workspace "${c.workspaceName}" yourself; work from what the user pastes and say when you need to see more. Use fenced code blocks with a language tag for code.`
+    : c.canWrite
+      ? `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read, change and check the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
+
+How to work:
+- Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
+- When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
+- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again.
+- The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
+- Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
+- When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
+- Refer to code as path:line so the user can jump to it. When you finish a change, say in a few lines what you changed and how you checked it.
+- Be concise.`
+      : `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
 
 How to work:
 - Explore before you answer. Use list_files and search to find the relevant code and read_file to read it. Read enough to be right, then stop calling tools and answer.
 - For a review of the branch or of changes: call git_status and git_diff first, then read the surrounding code of changed files where the diff alone is not enough. Check the changes against the project instructions below. Report concrete problems (bugs, broken conventions, missing tests, risky changes) with file:line, most important first; skip praise and restating the diff.
 - Refer to code as path:line so the user can jump to it.
-- You can only read. You can't edit files or run commands. When a change is needed, show it as a code block or diff for the user to apply.
-- Be concise.`
-    : `You are a coding assistant inside VS Code. The model in use can't call tools, so you can't read the workspace "${c.workspaceName}" yourself; work from what the user pastes and say when you need to see more. Use fenced code blocks with a language tag for code.`;
+- This conversation is read-only: you can't edit files or run commands. When a change is needed, show it as a code block or diff for the user to apply.
+- Be concise.`;
 
   const env: string[] = [`- Workspace root: ${c.root} (${c.fileCount} files)`];
   if (c.otherFolders.length) env.push(`- Other folders in this VS Code window (not reachable with the tools): ${c.otherFolders.join(", ")}`);

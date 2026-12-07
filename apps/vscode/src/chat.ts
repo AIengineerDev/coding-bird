@@ -1,8 +1,9 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
-import { runAgent, systemPrompt, topLevel } from "./agent/agent.js";
+import { runAgent, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
+import { approvalKind, editPreview, isRiskyCommand, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
-import { WorkspaceTools } from "./agent/workspace.js";
+import { WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
 import { SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
@@ -18,7 +19,11 @@ interface Conversation {
   tools: WorkspaceTools | undefined;
   /** Shown in the panel, e.g. "onpace · feature/x · CLAUDE.md". */
   label: string;
+  /** The tools include edit_file, write_file and run_command. */
+  writable: boolean;
 }
+
+type Decision = "allow" | "always" | "deny";
 
 /** Messages the webview sends to the extension. */
 type FromWebview =
@@ -28,6 +33,8 @@ type FromWebview =
   | { type: "clear" }
   | { type: "setModel"; model: string }
   | { type: "setThink"; think: boolean }
+  | { type: "setPermissions"; permissions: Permissions }
+  | { type: "approve"; id: string; decision: Decision }
   | { type: "refreshModels" }
   | { type: "insert"; code: string }
   | { type: "openSettings" };
@@ -48,6 +55,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private view: vscode.WebviewView | undefined;
   private history: ChatMessage[] = [];
   private conversation: Conversation | undefined;
+  /** Kinds of change the user allowed for the rest of this conversation. */
+  private allowed = new Set<ApprovalKind>();
+  /** Tool calls waiting for the user's OK, by call id. */
+  private readonly pending = new Map<string, (d: Decision) => void>();
   private abort: AbortController | undefined;
   private models: string[] = [];
   private readonly disposables: vscode.Disposable[] = [];
@@ -76,6 +87,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     this.abort?.abort();
     this.history = [];
     this.conversation = undefined;
+    this.allowed = new Set();
     void this.view?.webview.postMessage({ type: "cleared" });
   }
 
@@ -104,6 +116,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       case "setThink":
         await vscode.workspace.getConfiguration(SECTION).update("chat.think", m.think, vscode.ConfigurationTarget.Global);
         return;
+      case "setPermissions":
+        await vscode.workspace
+          .getConfiguration(SECTION)
+          .update("chat.permissions", m.permissions, vscode.ConfigurationTarget.Global);
+        return;
+      case "approve": {
+        const resolve = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        resolve?.(m.decision);
+        return;
+      }
       case "refreshModels":
         return this.refreshModels();
       case "insert":
@@ -128,8 +151,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
     try {
       // The system prompt is built once per conversation and then kept, so Ollama can reuse its prompt cache.
-      if (!this.conversation) this.conversation = await this.startConversation(s.chatAgent);
+      const writable = s.chatPermissions !== "readOnly";
+      // A switch to or from read-only changes the tools and the instructions, so rebuild them; the history stays.
+      if (!this.conversation || (this.conversation.tools && this.conversation.writable !== writable)) {
+        this.conversation = await this.startConversation(s.chatAgent, writable);
+      }
       const { tools } = this.conversation;
+      const previews = new Map<string, string>();
+      const runner: ToolRunner | undefined = tools && {
+        specs: tools.specs,
+        run: (name, args, signal, id) => this.runTool(tools, name, args, signal, id ?? name, previews),
+      };
       const selection = includeSelection ? currentSelection() : undefined;
       const editor = tools ? activeFile(tools) : undefined;
       let content = text;
@@ -148,7 +180,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         provider: await this.session.getProvider(),
         request: { model: s.chatModel, contextTokens: s.chatContextTokens, think: s.chatThink, keepAlive: s.chatKeepAlive },
         messages,
-        tools,
+        tools: runner,
         maxSteps: s.chatMaxSteps,
         signal: ac.signal,
         events: {
@@ -166,8 +198,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             mark();
             post({ type: "tool", id: call.id, name: call.name, label: toolLabel(call.name, call.arguments) });
           },
-          onToolResult: (call, out) =>
-            post({ type: "toolResult", id: call.id, ok: out.ok, summary: out.summary, output: out.text.slice(0, 6000) }),
+          onToolResult: (call, out) => {
+            const preview = previews.get(call.id);
+            const output = preview && out.ok ? `${preview}\n\n${out.text}` : out.text;
+            post({ type: "toolResult", id: call.id, ok: out.ok, summary: out.summary, output: output.slice(0, 8000) });
+          },
           onToolsUnsupported: (message) => {
             this.conversation = { ...this.conversation!, tools: undefined };
             post({ type: "notice", text: `${message} Answering without workspace access.` });
@@ -207,23 +242,105 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       );
     } finally {
       this.abort = undefined;
+      for (const resolve of this.pending.values()) resolve("deny");
+      this.pending.clear();
     }
   }
 
+  /** Runs one tool call, first asking the user when the permission mode says so. */
+  private async runTool(
+    tools: WorkspaceTools,
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    id: string,
+    previews: Map<string, string>,
+  ): Promise<ToolOutput> {
+    const kind = approvalKind(name);
+    if (kind && tools.canWrite) {
+      let preview: { title: string; body: string };
+      try {
+        preview = await this.preview(tools, name, args);
+      } catch {
+        // The edit can't apply (text not found, bad path): tell the model without bothering the user.
+        return tools.run(name, args, signal);
+      }
+      if (kind === "edit") previews.set(id, preview.body);
+      if (needsApproval(name, args, this.session.settings.chatPermissions, this.allowed)) {
+        const risky = kind === "command" && isRiskyCommand(String(args.command ?? ""));
+        const decision = await this.askApproval(id, kind, preview, risky, signal);
+        if (decision === "deny") {
+          return {
+            ok: false,
+            text: "The user declined this. Don't retry it: adjust your approach, or ask the user what they want.",
+            summary: "declined",
+          };
+        }
+        if (decision === "always" && !risky) this.allowed.add(kind);
+      }
+    }
+    return tools.run(name, args, signal);
+  }
+
+  private async preview(tools: WorkspaceTools, name: string, args: Record<string, unknown>): Promise<{ title: string; body: string }> {
+    const text = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
+    if (name === "edit_file") {
+      const plan = await tools.planEdit(text("path"), text("old_text"), text("new_text"));
+      return { title: `Edit ${plan.rel}`, body: editPreview(text("old_text"), text("new_text")) };
+    }
+    if (name === "write_file") {
+      const plan = await tools.planWrite(text("path"));
+      const content = text("content");
+      if (plan.before === undefined) {
+        const lines = content.split("\n");
+        const shown = lines.slice(0, 80).map((l) => `+ ${l}`).join("\n");
+        return { title: `Create ${plan.rel}`, body: lines.length > 80 ? `${shown}\n… ${lines.length - 80} more lines` : shown };
+      }
+      return { title: `Replace ${plan.rel}`, body: editPreview(plan.before, content) };
+    }
+    return { title: "Run command", body: `$ ${text("command")}` };
+  }
+
+  private askApproval(
+    id: string,
+    kind: ApprovalKind,
+    preview: { title: string; body: string },
+    risky: boolean,
+    signal: AbortSignal | undefined,
+  ): Promise<Decision> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve("deny");
+      const done = (d: Decision) => {
+        signal?.removeEventListener("abort", onAbort);
+        void this.view?.webview.postMessage({ type: "approvalDone", id, decision: d });
+        resolve(d);
+      };
+      const onAbort = () => {
+        this.pending.delete(id);
+        done("deny");
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, done);
+      void this.view?.webview.postMessage({ type: "approval", id, kind, title: preview.title, body: preview.body, risky });
+    });
+  }
+
   /** Picks the workspace folder, reads its instructions and git state, and builds the system prompt. */
-  private async startConversation(agent: boolean): Promise<Conversation> {
+  private async startConversation(agent: boolean, writable: boolean): Promise<Conversation> {
     const folders = vscode.workspace.workspaceFolders ?? [];
     const editorUri = vscode.window.activeTextEditor?.document.uri;
     const folder = (editorUri && vscode.workspace.getWorkspaceFolder(editorUri)) ?? folders[0];
     if (!folder || folder.uri.scheme !== "file") {
-      return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: agent ? "no folder open" : "" };
+      return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: agent ? "no folder open" : "", writable: false };
     }
     const tools = new WorkspaceTools({
       root: folder.uri.fsPath,
       gitPath: gitExecutable(),
       maxResultChars: Math.min(24_000, Math.round(this.session.settings.chatContextTokens * 0.6)),
+      write: writable,
+      files: editorFiles,
     });
-    if (!agent) return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: "" };
+    if (!agent) return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: "", writable: false };
     const files = await tools.files().catch(() => [] as string[]);
     const [git, standards] = await Promise.all([tools.gitInfo().catch(() => undefined), loadStandards(tools.root, files)]);
     const system = systemPrompt({
@@ -235,13 +352,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       fileCount: files.length,
       standards,
       toolsEnabled: true,
+      canWrite: writable,
       date: new Date().toISOString().slice(0, 10),
     });
     log.info(
       `Agent workspace ${folder.name}: ${files.length} files, ${git?.branch ?? "no git"}, instructions: ${standards.instructions.map((f) => f.path).join(", ") || "none"}; system prompt ${system.length} chars`,
     );
     const label = `${folder.name}${git?.branch ? ` · ${git.branch}` : ""}${standards.instructions.length ? ` · ${standards.instructions.map((f) => f.path).join(", ")}` : ""}`;
-    return { system, tools, label };
+    return { system, tools, label, writable };
   }
 
   private async refreshModels(): Promise<void> {
@@ -269,6 +387,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       contextTokens: s.chatContextTokens,
       endpoint: `${s.provider} at ${s.endpoint}`,
       agent: s.chatAgent,
+      permissions: s.chatPermissions,
     });
   }
 
@@ -298,6 +417,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 <header id="bar">
   <select id="model" title="Chat model"></select>
   <label class="toggle" title="Let thinking models reason before answering"><input type="checkbox" id="think"> Think</label>
+  <select id="perm" title="What the model may change, and what waits for your OK">
+    <option value="readOnly">Read only</option>
+    <option value="ask">Ask first</option>
+    <option value="autoEdit">Auto-edit</option>
+    <option value="auto">Auto</option>
+  </select>
   <button id="new" class="icon" title="New chat">New</button>
 </header>
 <div id="meta"></div>
@@ -379,3 +504,32 @@ export function toolLabel(name: string, args: Record<string, unknown> | undefine
       return name;
   }
 }
+
+/**
+ * File access through VS Code: reads see unsaved editor text, and writes go through WorkspaceEdit
+ * (then save), so each model edit lands in the editor's undo stack.
+ */
+const editorFiles: FileAccess = {
+  openText(abs) {
+    return vscode.workspace.textDocuments.find((d) => d.uri.scheme === "file" && d.uri.fsPath === abs)?.getText();
+  },
+  async write(abs, text) {
+    const uri = vscode.Uri.file(abs);
+    const edit = new vscode.WorkspaceEdit();
+    const exists = await vscode.workspace.fs.stat(uri).then(
+      () => true,
+      () => false,
+    );
+    if (exists) {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
+    } else {
+      edit.createFile(uri, { ignoreIfExists: true, contents: new TextEncoder().encode(text) });
+    }
+    if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`VS Code refused the edit to ${vscode.workspace.asRelativePath(uri)}.`);
+    if (exists) {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      if (doc.isDirty && !(await doc.save())) throw new Error(`Could not save ${vscode.workspace.asRelativePath(uri)}.`);
+    }
+  },
+};
