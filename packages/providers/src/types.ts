@@ -5,11 +5,40 @@
 
 export type ProviderKind = "ollama" | "llamacpp" | "openai";
 
-export type ChatRole = "system" | "user" | "assistant";
+export type ChatRole = "system" | "user" | "assistant" | "tool";
 
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  /** Assistant only: tools the model asked to call in this turn. */
+  toolCalls?: ToolCall[];
+  /** Assistant only: the model's reasoning for this turn. Ollama uses it to keep multi-step tool use coherent. */
+  thinking?: string;
+  /** Tool only: the call this message answers. */
+  toolCallId?: string;
+  /** Tool only: the name of the tool that produced this result. */
+  toolName?: string;
+}
+
+/** A function the model may call, described with a JSON Schema for its arguments. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface ToolCall {
+  /** Backend's id for the call; generated when the backend has none (Ollama). */
+  id: string;
+  name: string;
+  /** Parsed arguments. Undefined when the model sent arguments that are not valid JSON. */
+  arguments: Record<string, unknown> | undefined;
+  /** The arguments exactly as the model sent them, for error messages. */
+  rawArguments: string;
 }
 
 export interface RequestOptions {
@@ -38,6 +67,10 @@ export interface ChatRequest extends RequestOptions {
   onThinking?: (delta: string) => void;
   /** Receives token counts and speed once the reply is complete, when the backend reports them. */
   onUsage?: (usage: ChatUsage) => void;
+  /** Tools the model may call. The model's calls arrive through onToolCalls. */
+  tools?: ToolSpec[];
+  /** Receives the tool calls of this reply, once, after the stream ends. Not called when there are none. */
+  onToolCalls?: (calls: ToolCall[]) => void;
 }
 
 export interface ChatUsage {
@@ -102,6 +135,7 @@ export type ProviderErrorCode =
   | "aborted"
   | "model_not_found"
   | "unauthorized"
+  | "tools_unsupported"
   | "http_error"
   | "bad_response";
 

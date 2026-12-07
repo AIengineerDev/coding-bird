@@ -14,6 +14,10 @@ export interface Settings {
   chatThink: boolean;
   /** How long Ollama keeps the chat model loaded between messages. */
   chatKeepAlive: string;
+  /** Let the chat model read the open workspace with tools (files, search, git). */
+  chatAgent: boolean;
+  /** Most model calls with tools for one message before the model must answer. */
+  chatMaxSteps: number;
   autocompleteModel: string;
   timeoutMs: number;
 }
@@ -41,6 +45,8 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const ctx = cfg.get<number>("chat.contextTokens");
   const userModel = (cfg.get<string>("chat.model") ?? "").trim();
   const think = cfg.get<boolean>("chat.think");
+  const agent = cfg.get<boolean>("chat.agent");
+  const steps = cfg.get<number>("chat.maxSteps");
   return {
     provider,
     endpoint: endpoint.replace(/\/+$/, ""),
@@ -49,6 +55,8 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
+    chatAgent: typeof agent === "boolean" ? agent : true,
+    chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 40,
     autocompleteModel: (cfg.get<string>("autocomplete.model") ?? "").trim(),
     timeoutMs: Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 120) * 1000,
   };

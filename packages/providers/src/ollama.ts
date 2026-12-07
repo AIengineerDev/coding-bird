@@ -1,7 +1,9 @@
 import { httpContext, ndjson, request, requestJson, type HttpContext } from "./http.js";
 import {
   ProviderError,
+  type ChatMessage,
   type ChatRequest,
+  type ToolCall,
   type FimRequest,
   type FimResult,
   type HealthResult,
@@ -13,8 +15,13 @@ import {
 /** Chat replies can be long and the first token waits for the model to load, so they get a longer budget. */
 export const CHAT_TIMEOUT_MS = 600_000;
 
+interface OllamaToolCall {
+  id?: string;
+  function?: { name?: string; arguments?: Record<string, unknown> | string };
+}
+
 interface OllamaChatChunk {
-  message?: { content?: string; thinking?: string };
+  message?: { content?: string; thinking?: string; tool_calls?: OllamaToolCall[] };
   done?: boolean;
   error?: string;
   prompt_eval_count?: number;
@@ -50,8 +57,9 @@ export class OllamaProvider implements Provider {
       "/api/chat",
       {
         model: req.model,
-        messages: req.messages,
+        messages: req.messages.map(toOllamaMessage),
         stream: true,
+        ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: "function", function: t })) } : {}),
         ...(req.think !== undefined ? { think: req.think } : {}),
         ...(req.keepAlive ? { keep_alive: req.keepAlive } : {}),
         options: options(req),
@@ -59,13 +67,16 @@ export class OllamaProvider implements Provider {
       { signal: req.signal, timeoutMs: req.timeoutMs ?? CHAT_TIMEOUT_MS },
       (status, text) => this.mapStatus(status, text, req.model),
     );
+    const calls: ToolCall[] = [];
     for await (const chunk of ndjson<OllamaChatChunk>(res, this.ctx, req)) {
       if (chunk.error) throw new ProviderError("http_error", `Ollama: ${chunk.error}`);
       const thinking = chunk.message?.thinking;
       if (thinking) req.onThinking?.(thinking);
       const delta = chunk.message?.content;
       if (delta) yield delta;
+      for (const c of chunk.message?.tool_calls ?? []) calls.push(fromOllamaCall(c, calls.length));
       if (chunk.done) {
+        if (calls.length) req.onToolCalls?.(calls);
         req.onUsage?.({
           promptTokens: chunk.prompt_eval_count,
           outputTokens: chunk.eval_count,
@@ -116,6 +127,13 @@ export class OllamaProvider implements Provider {
   }
 
   private mapStatus(status: number, text: string, model: string): ProviderError | undefined {
+    if (status === 400 && /does not support tools/i.test(text)) {
+      return new ProviderError(
+        "tools_unsupported",
+        `The model "${model}" can't call tools in Ollama, so it can't read your workspace. Pick a model with tool support.`,
+        status,
+      );
+    }
     if (status === 404 && /not found/i.test(text)) {
       return new ProviderError(
         "model_not_found",
@@ -141,4 +159,39 @@ function options(req: { temperature?: number; maxTokens?: number; stop?: string[
   if (req.maxTokens !== undefined) o.num_predict = req.maxTokens;
   if (req.stop?.length) o.stop = req.stop;
   return o;
+}
+
+function toOllamaMessage(m: ChatMessage): Record<string, unknown> {
+  if (m.role === "tool") return { role: "tool", content: m.content, ...(m.toolName ? { tool_name: m.toolName } : {}) };
+  const out: Record<string, unknown> = { role: m.role, content: m.content };
+  if (m.thinking) out.thinking = m.thinking;
+  if (m.toolCalls?.length) {
+    out.tool_calls = m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments ?? {} } }));
+  }
+  return out;
+}
+
+function fromOllamaCall(c: OllamaToolCall, index: number): ToolCall {
+  const raw = c.function?.arguments;
+  let args: Record<string, unknown> | undefined;
+  let rawArguments: string;
+  if (typeof raw === "string") {
+    rawArguments = raw;
+    args = parseArgs(raw);
+  } else {
+    args = raw ?? {};
+    rawArguments = JSON.stringify(args);
+  }
+  return { id: c.id || `call_${index}`, name: c.function?.name ?? "", arguments: args, rawArguments };
+}
+
+/** Parses tool arguments; undefined when they are not a JSON object. */
+export function parseArgs(raw: string): Record<string, unknown> | undefined {
+  if (raw.trim() === "") return {};
+  try {
+    const v: unknown = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
 }

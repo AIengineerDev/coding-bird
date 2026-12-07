@@ -179,3 +179,66 @@ describe("hasModel", () => {
     }
   });
 });
+
+describe("tool calling", () => {
+  const tools = [
+    {
+      name: "read_file",
+      description: "Read a file",
+      parameters: { type: "object" as const, properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  ];
+
+  describe.each(kinds)("%s", (kind) => {
+    it("delivers tool calls with parsed arguments and sends tool results back", async () => {
+      const srv = await startMockServer({
+        chatReply: "Done.",
+        toolCalls: [{ name: "read_file", arguments: { path: "src/a.ts" } }],
+      });
+      try {
+        const baseUrl = kind === "openai" ? `${srv.url}/v1` : srv.url;
+        const p = createProvider({ kind, baseUrl });
+        let calls: import("../src/index.js").ToolCall[] = [];
+        const text = await collect(
+          p.chat({ model: "test-model", messages: [{ role: "user", content: "read it" }], tools, onToolCalls: (c) => (calls = c) }),
+        );
+        expect(text).toBe("");
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({ name: "read_file", arguments: { path: "src/a.ts" } });
+        expect(calls[0]!.id).toBeTruthy();
+
+        const reply = await collect(
+          p.chat({
+            model: "test-model",
+            tools,
+            messages: [
+              { role: "user", content: "read it" },
+              { role: "assistant", content: "", toolCalls: calls },
+              { role: "tool", content: "file body", toolCallId: calls[0]!.id, toolName: "read_file" },
+            ],
+          }),
+        );
+        expect(reply).toBe("Done.");
+        const sent = srv.requests.at(-1)!.body as { tools: unknown[]; messages: Record<string, unknown>[] };
+        expect(sent.tools[0]).toMatchObject({ type: "function", function: { name: "read_file" } });
+        if (kind === "ollama") {
+          expect(sent.messages[1]).toMatchObject({ tool_calls: [{ function: { name: "read_file", arguments: { path: "src/a.ts" } } }] });
+          expect(sent.messages[2]).toMatchObject({ role: "tool", tool_name: "read_file", content: "file body" });
+        } else {
+          expect(sent.messages[1]).toMatchObject({
+            tool_calls: [{ id: calls[0]!.id, type: "function", function: { name: "read_file", arguments: '{"path":"src/a.ts"}' } }],
+          });
+          expect(sent.messages[2]).toMatchObject({ role: "tool", tool_call_id: calls[0]!.id, content: "file body" });
+        }
+      } finally {
+        await srv.close();
+      }
+    });
+  });
+
+  it("does not send tools when none are given", async () => {
+    server.requests.length = 0;
+    await collect(provider("ollama").chat({ model: "chat-model", messages: [{ role: "user", content: "x" }] }));
+    expect(server.requests[0]!.body).not.toHaveProperty("tools");
+  });
+});

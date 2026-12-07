@@ -13,6 +13,8 @@ describe("readSettings", () => {
       chatContextTokens: 32768,
       chatThink: true,
       chatKeepAlive: "30m",
+      chatAgent: true,
+      chatMaxSteps: 40,
       autocompleteModel: "",
       timeoutMs: 120_000,
     });

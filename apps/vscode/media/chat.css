@@ -207,3 +207,66 @@ footer {
 .spacer {
   flex: 1;
 }
+
+/* ---------- agent steps ---------- */
+.ws {
+  font-weight: normal;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+.seg + .seg {
+  margin-top: 4px;
+}
+.tools:empty {
+  display: none;
+}
+.tools {
+  margin: 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+details.tool {
+  font-size: 0.9em;
+  border-left: 2px solid var(--vscode-textLink-foreground);
+  padding-left: 6px;
+}
+details.tool.running {
+  border-left-color: var(--vscode-progressBar-background, var(--vscode-textLink-foreground));
+  opacity: 0.8;
+}
+details.tool.failed {
+  border-left-color: var(--vscode-editorError-foreground);
+}
+details.tool summary {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--vscode-editor-font-family);
+}
+.tool-sum {
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-font-family);
+}
+.tool-sum::before {
+  content: "· ";
+}
+details.tool.failed .tool-sum {
+  color: var(--vscode-editorError-foreground);
+}
+pre.tool-out {
+  max-height: 240px;
+  overflow: auto;
+  margin: 4px 0;
+  padding: 4px 6px;
+  background: var(--vscode-textCodeBlock-background);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+  white-space: pre;
+}
+.notice {
+  font-size: 0.9em;
+  color: var(--vscode-editorWarning-foreground);
+  margin: 4px 0;
+}

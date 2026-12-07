@@ -98,12 +98,36 @@
     return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
   }
 
+  /** The current step's block (thinking, text, tool calls), created on first use. */
+  function segment() {
+    if (!current) return null;
+    if (current.seg) return current.seg;
+    current.steps.querySelector(".wait")?.parentElement?.remove();
+    const el = document.createElement("div");
+    el.className = "seg";
+    el.innerHTML =
+      `<details class="thinking" hidden><summary>Thinking…</summary><div class="think-body"></div></details>` +
+      `<div class="body"></div><div class="tools"></div>`;
+    current.steps.appendChild(el);
+    const seg = { el, thinking: el.querySelector(".thinking"), body: el.querySelector(".body"), tools: el.querySelector(".tools"), thinkText: "", text: "" };
+    current.seg = seg;
+    (current.segs = current.segs || []).push(seg);
+    return seg;
+  }
+
+  function finishThinking(seg) {
+    if (!seg.thinkText) return;
+    seg.thinking.open = false;
+    seg.thinking.querySelector("summary").textContent = "Thought process";
+  }
+
   function statsLine(stats, stopped) {
     const parts = [];
+    if (stats.toolCalls) parts.push(`${stats.toolCalls} tool call${stats.toolCalls === 1 ? "" : "s"}`);
     const u = stats.usage || {};
     if (u.tokensPerSecond) parts.push(`${u.tokensPerSecond.toFixed(1)} tok/s`);
     if (u.outputTokens !== undefined) parts.push(`${u.outputTokens} tokens out`);
-    if (u.promptTokens !== undefined) parts.push(`${u.promptTokens} in`);
+    if (u.promptTokens !== undefined) parts.push(`context ${u.promptTokens}`);
     parts.push(`first token ${fmtMs(stats.firstTokenMs)}`);
     parts.push(`total ${fmtMs(stats.totalMs)}`);
     if (u.loadMs && u.loadMs > 1000) parts.push(`model load ${fmtMs(u.loadMs)}`);
@@ -135,37 +159,79 @@
       case "start": {
         const el = add(
           "assistant",
-          `<div class="who">${escapeHtml(m.model)}</div>` +
-            `<details class="thinking" hidden><summary>Thinking…</summary><div class="think-body"></div></details>` +
-            `<div class="body"><span class="wait">Waiting for the model…</span></div><div class="stats"></div>`,
+          `<div class="who">${escapeHtml(m.model)}${m.workspace ? ` <span class="ws">${escapeHtml(m.workspace)}</span>` : ""}</div>` +
+            `<div class="steps"><div class="body"><span class="wait">Waiting for the model…</span></div></div><div class="stats"></div>`,
         );
-        current = { el, body: el.querySelector(".body"), thinking: el.querySelector(".thinking"), thinkText: "", text: "" };
+        current = { el, steps: el.querySelector(".steps"), seg: null, tools: new Map() };
         setBusy(true);
         break;
       }
-      case "thinking":
-        if (!current) break;
-        current.thinkText += m.delta;
-        current.thinking.hidden = false;
-        if (!current.text) current.thinking.open = true;
-        current.thinking.querySelector(".think-body").textContent = current.thinkText;
-        current.body.querySelector(".wait")?.remove();
+      case "step":
+        // A new model call: its thinking and text go below the tool calls of the previous one.
+        if (current) current.seg = null;
+        break;
+      case "thinking": {
+        const seg = segment();
+        if (!seg) break;
+        seg.thinkText += m.delta;
+        seg.thinking.hidden = false;
+        if (!seg.text) seg.thinking.open = true;
+        seg.thinking.querySelector(".think-body").textContent = seg.thinkText;
         scrollDown();
         break;
-      case "delta":
-        if (!current) break;
-        if (!current.text && current.thinkText) {
-          current.thinking.open = false;
-          current.thinking.querySelector("summary").textContent = "Thought process";
+      }
+      case "delta": {
+        const seg = segment();
+        if (!seg) break;
+        if (!seg.text && seg.thinkText) {
+          seg.thinking.open = false;
+          seg.thinking.querySelector("summary").textContent = "Thought process";
         }
-        current.text += m.delta;
-        current.body.innerHTML = markdown(current.text);
+        seg.text += m.delta;
+        seg.body.innerHTML = markdown(seg.text);
         scrollDown();
+        break;
+      }
+      case "tool": {
+        const seg = segment();
+        if (!seg) break;
+        finishThinking(seg);
+        const row = document.createElement("details");
+        row.className = "tool running";
+        row.innerHTML = `<summary><span class="tool-label"></span> <span class="tool-sum">…</span></summary><pre class="tool-out"></pre>`;
+        row.querySelector(".tool-label").textContent = m.label;
+        seg.tools.appendChild(row);
+        current.tools.set(m.id, row);
+        current.toolCount = (current.toolCount || 0) + 1;
+        scrollDown();
+        break;
+      }
+      case "toolResult": {
+        const row = current && current.tools.get(m.id);
+        if (!row) break;
+        row.classList.remove("running");
+        row.classList.toggle("failed", !m.ok);
+        row.querySelector(".tool-sum").textContent = m.summary;
+        row.querySelector(".tool-out").textContent = m.output;
+        break;
+      }
+      case "notice":
+        if (current) {
+          const n = document.createElement("div");
+          n.className = "notice";
+          n.textContent = m.text;
+          current.steps.appendChild(n);
+        } else add("notice", escapeHtml(m.text));
         break;
       case "done":
         if (current) {
-          if (current.thinkText) current.thinking.querySelector("summary").textContent = "Thought process";
-          if (!current.text) current.body.innerHTML = m.stopped ? "<em>(stopped)</em>" : "<em>(empty reply)</em>";
+          for (const seg of current.segs || []) finishThinking(seg);
+          const last = current.seg;
+          const anyText = (current.segs || []).some((x) => x.text);
+          if (!anyText) {
+            const seg = last || segment();
+            seg.body.innerHTML = m.stopped ? "<em>(stopped)</em>" : "<em>(empty reply)</em>";
+          }
           current.el.querySelector(".stats").textContent = statsLine(m.stats, m.stopped);
         }
         current = null;
@@ -174,7 +240,11 @@
         break;
       case "error":
         if (current) {
-          current.body.innerHTML = `<div class="error">${escapeHtml(m.message)}</div>`;
+          const err = document.createElement("div");
+          err.className = "error";
+          err.textContent = m.message;
+          current.steps.querySelector(".wait")?.parentElement?.remove();
+          current.steps.appendChild(err);
           current.el.classList.add("failed");
         } else add("error", escapeHtml(m.message));
         current = null;
@@ -202,6 +272,7 @@
     const warn = state.available ? "" : ` · <span class="warn">not pulled: run ollama pull ${escapeHtml(state.model)}</span>`;
     meta.innerHTML =
       `${escapeHtml(state.endpoint)} · context ${Math.round(state.contextTokens / 1024)}K` +
+      (state.agent ? " · reads workspace" : " · chat only") +
       (state.fromProfile ? " · profile default" : "") +
       warn +
       ` · <a href="#" id="settings">Settings</a>`;

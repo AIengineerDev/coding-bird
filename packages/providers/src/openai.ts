@@ -1,8 +1,10 @@
 import { httpContext, request, requestJson, sse, type HttpContext } from "./http.js";
-import { CHAT_TIMEOUT_MS } from "./ollama.js";
+import { CHAT_TIMEOUT_MS, parseArgs } from "./ollama.js";
 import {
   ProviderError,
+  type ChatMessage,
   type ChatRequest,
+  type ToolCall,
   type FimRequest,
   type FimResult,
   type HealthResult,
@@ -11,8 +13,21 @@ import {
   type RequestOptions,
 } from "./types.js";
 
+interface ToolCallDelta {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+
 interface ChatCompletionChunk {
-  choices?: { delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null } }[];
+  choices?: {
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: ToolCallDelta[] | null;
+    };
+  }[];
   error?: { message?: string };
 }
 
@@ -43,13 +58,16 @@ export class OpenAICompatibleProvider implements Provider {
       "/chat/completions",
       {
         model: req.model,
-        messages: req.messages,
+        messages: req.messages.map(toOpenAIMessage),
         stream: true,
+        ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: "function", function: t })) } : {}),
         ...sampling(req),
       },
       { signal: req.signal, timeoutMs: req.timeoutMs ?? CHAT_TIMEOUT_MS },
       (status, text) => this.mapStatus(status, text, req.model),
     );
+    // Tool calls stream as fragments keyed by index: the name first, then the arguments JSON in pieces.
+    const partial = new Map<number, { id: string; name: string; args: string }>();
     for await (const chunk of sse<ChatCompletionChunk>(res, this.ctx, req)) {
       if (chunk.error) throw new ProviderError("http_error", `${this.ctx.label}: ${chunk.error.message ?? "error"}`);
       const d = chunk.choices?.[0]?.delta;
@@ -58,6 +76,20 @@ export class OpenAICompatibleProvider implements Provider {
       if (thinking) req.onThinking?.(thinking);
       const delta = d?.content;
       if (delta) yield delta;
+      for (const t of d?.tool_calls ?? []) {
+        const i = t.index ?? partial.size;
+        const p = partial.get(i) ?? { id: "", name: "", args: "" };
+        if (t.id) p.id = t.id;
+        if (t.function?.name) p.name += t.function.name;
+        if (t.function?.arguments) p.args += t.function.arguments;
+        partial.set(i, p);
+      }
+    }
+    if (partial.size) {
+      const calls: ToolCall[] = [...partial.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([i, p]) => ({ id: p.id || `call_${i}`, name: p.name, arguments: parseArgs(p.args), rawArguments: p.args }));
+      req.onToolCalls?.(calls);
     }
   }
 
@@ -90,11 +122,27 @@ export class OpenAICompatibleProvider implements Provider {
   }
 
   protected mapStatus(status: number, text: string, model: string): ProviderError | undefined {
+    if (status === 400 && /tool/i.test(text) && /support|enable/i.test(text)) {
+      return new ProviderError("tools_unsupported", `${this.ctx.label} can't use tools with "${model}": ${text.slice(0, 200)}`, status);
+    }
     if (status === 404 && /model/i.test(text)) {
       return new ProviderError("model_not_found", `${this.ctx.label} has no model named "${model}".`, status);
     }
     return undefined;
   }
+}
+
+function toOpenAIMessage(m: ChatMessage): Record<string, unknown> {
+  if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId ?? "", content: m.content };
+  const out: Record<string, unknown> = { role: m.role, content: m.content };
+  if (m.toolCalls?.length) {
+    out.tool_calls = m.toolCalls.map((c) => ({
+      id: c.id,
+      type: "function",
+      function: { name: c.name, arguments: c.arguments ? JSON.stringify(c.arguments) : c.rawArguments },
+    }));
+  }
+  return out;
 }
 
 function sampling(req: { temperature?: number; maxTokens?: number; stop?: string[] }) {

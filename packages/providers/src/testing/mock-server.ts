@@ -18,6 +18,11 @@ export interface MockServerOptions {
   chunkDelayMs?: number;
   /** Required bearer token, if any. */
   apiKey?: string;
+  /**
+   * Tool calls to answer with when the request offers tools and its last message is not a tool result.
+   * After a tool result the server replies with chatReply, so a two-step agent loop can run against it.
+   */
+  toolCalls?: { name: string; arguments: Record<string, unknown> }[];
 }
 
 export interface RecordedRequest {
@@ -50,6 +55,8 @@ export async function startMockServer(opts: MockServerOptions = {}): Promise<Moc
     const model = (body as { model?: string } | undefined)?.model;
     const unknownModel = model !== undefined && !models.includes(model);
     const words = chatReply.split(/(?<= )/);
+    const b = body as { tools?: unknown[]; messages?: { role?: string }[] } | undefined;
+    const callTools = !!opts.toolCalls?.length && !!b?.tools?.length && b.messages?.at(-1)?.role !== "tool";
 
     switch (`${req.method} ${path}`) {
       // ---- Ollama ----
@@ -65,6 +72,12 @@ export async function startMockServer(opts: MockServerOptions = {}): Promise<Moc
           await sleep(opts.chunkDelayMs);
           if (res.destroyed) return;
           res.write(`${JSON.stringify({ message: { role: "assistant", content: "", thinking: t }, done: false })}\n`);
+        }
+        if (callTools) {
+          const tool_calls = opts.toolCalls!.map((c) => ({ function: { name: c.name, arguments: c.arguments } }));
+          res.write(`${JSON.stringify({ message: { role: "assistant", content: "", tool_calls }, done: false })}\n`);
+          res.end(`${JSON.stringify({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: 7, eval_count: 3 })}\n`);
+          return;
         }
         for (const w of words) {
           await sleep(opts.chunkDelayMs);
@@ -95,6 +108,19 @@ export async function startMockServer(opts: MockServerOptions = {}): Promise<Moc
       case "POST /v1/chat/completions": {
         if (unknownModel) return json(res, 404, { error: { message: `The model ${model} does not exist` } });
         res.writeHead(200, { "content-type": "text/event-stream" });
+        if (callTools) {
+          // Real servers split the arguments JSON across chunks; do the same.
+          opts.toolCalls!.forEach((c, index) => {
+            const args = JSON.stringify(c.arguments);
+            const half = Math.floor(args.length / 2);
+            const send = (d: unknown) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [d] } }] })}\n\n`);
+            send({ index, id: `call_${index}_x`, type: "function", function: { name: c.name, arguments: "" } });
+            send({ index, function: { arguments: args.slice(0, half) } });
+            send({ index, function: { arguments: args.slice(half) } });
+          });
+          res.end("data: [DONE]\n\n");
+          return;
+        }
         for (const w of words) {
           await sleep(opts.chunkDelayMs);
           if (res.destroyed) return;

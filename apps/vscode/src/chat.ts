@@ -1,13 +1,24 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
+import { runAgent, systemPrompt, topLevel } from "./agent/agent.js";
+import { loadStandards } from "./agent/standards.js";
+import { WorkspaceTools } from "./agent/workspace.js";
 import { SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
 
 export const CHAT_VIEW_ID = "newcodingtool.chat";
 
-const SYSTEM_PROMPT =
+const PLAIN_SYSTEM_PROMPT =
   "You are a coding assistant inside VS Code. Answer clearly and concisely. Use fenced code blocks with a language tag for code.";
+
+interface Conversation {
+  system: string;
+  /** Undefined when the agent is off, no folder is open, or the model can't call tools. */
+  tools: WorkspaceTools | undefined;
+  /** Shown in the panel, e.g. "onpace · feature/x · CLAUDE.md". */
+  label: string;
+}
 
 /** Messages the webview sends to the extension. */
 type FromWebview =
@@ -25,6 +36,8 @@ export interface TurnStats {
   firstTokenMs?: number;
   totalMs: number;
   usage?: ChatUsage;
+  steps?: number;
+  toolCalls?: number;
 }
 
 /**
@@ -34,6 +47,7 @@ export interface TurnStats {
 export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
   private history: ChatMessage[] = [];
+  private conversation: Conversation | undefined;
   private abort: AbortController | undefined;
   private models: string[] = [];
   private readonly disposables: vscode.Disposable[] = [];
@@ -61,6 +75,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   clear(): void {
     this.abort?.abort();
     this.history = [];
+    this.conversation = undefined;
     void this.view?.webview.postMessage({ type: "cleared" });
   }
 
@@ -101,52 +116,132 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
   private async send(text: string, includeSelection: boolean): Promise<void> {
     if (this.abort || !text.trim()) return;
-    const selection = includeSelection ? currentSelection() : undefined;
-    const content = selection
-      ? `${text}\n\nSelected code from ${selection.file}:\n\`\`\`${selection.language}\n${selection.code}\n\`\`\``
-      : text;
-    const post = (msg: unknown) => void this.view?.webview.postMessage(msg);
-    post({ type: "user", text, context: selection ? `${selection.file}, ${selection.lines}` : undefined });
-
-    this.history.push({ role: "user", content });
-    const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }, ...this.history];
-    const model = this.session.settings.chatModel;
-    post({ type: "start", model });
-
+    const s = this.session.settings;
     const ac = new AbortController();
     this.abort = ac;
+    const post = (msg: unknown) => void this.view?.webview.postMessage(msg);
     const started = performance.now();
     let firstTokenMs: number | undefined;
-    let usage: ChatUsage | undefined;
+    const mark = () => (firstTokenMs ??= performance.now() - started);
+    const historyLength = this.history.length;
     let reply = "";
+
     try {
-      reply = await this.session.chat(
+      // The system prompt is built once per conversation and then kept, so Ollama can reuse its prompt cache.
+      if (!this.conversation) this.conversation = await this.startConversation(s.chatAgent);
+      const { tools } = this.conversation;
+      const selection = includeSelection ? currentSelection() : undefined;
+      const editor = tools ? activeFile(tools) : undefined;
+      let content = text;
+      if (selection) content += `\n\nSelected code from ${selection.file}, ${selection.lines}:\n\`\`\`${selection.language}\n${selection.code}\n\`\`\``;
+      if (editor) content += `\n\n(Open in the editor: ${editor})`;
+      post({
+        type: "user",
+        text,
+        context: selection ? `${selection.file}, ${selection.lines}` : undefined,
+      });
+      this.history.push({ role: "user", content });
+      post({ type: "start", model: s.chatModel, workspace: this.conversation.label });
+
+      const messages: ChatMessage[] = [{ role: "system", content: this.conversation.system }, ...this.history];
+      const result = await runAgent({
+        provider: await this.session.getProvider(),
+        request: { model: s.chatModel, contextTokens: s.chatContextTokens, think: s.chatThink, keepAlive: s.chatKeepAlive },
         messages,
-        (delta) => {
-          firstTokenMs ??= performance.now() - started;
-          post({ type: "delta", delta });
-        },
-        ac.signal,
-        {
+        tools,
+        maxSteps: s.chatMaxSteps,
+        signal: ac.signal,
+        events: {
+          onStep: (step) => post({ type: "step", step }),
           onThinking: (delta) => {
-            firstTokenMs ??= performance.now() - started;
+            mark();
             post({ type: "thinking", delta });
           },
-          onUsage: (u) => (usage = u),
+          onText: (delta) => {
+            mark();
+            reply += delta;
+            post({ type: "delta", delta });
+          },
+          onToolCall: (call) => {
+            mark();
+            post({ type: "tool", id: call.id, name: call.name, label: toolLabel(call.name, call.arguments) });
+          },
+          onToolResult: (call, out) =>
+            post({ type: "toolResult", id: call.id, ok: out.ok, summary: out.summary, output: out.text.slice(0, 6000) }),
+          onToolsUnsupported: (message) => {
+            this.conversation = { ...this.conversation!, tools: undefined };
+            post({ type: "notice", text: `${message} Answering without workspace access.` });
+          },
         },
+      });
+      // Keep what the loop added (tool calls and results) so follow-up questions can build on it.
+      this.history = messages.slice(1);
+      log.info(
+        `Agent ${s.chatModel}: ${result.steps} step(s), ${result.toolCalls} tool call(s), ${result.usage.outputTokens} tokens out, context ${result.usage.promptTokens ?? "?"} tokens, ${Math.round(performance.now() - started)} ms`,
       );
-      this.history.push({ role: "assistant", content: reply });
-      const stats: TurnStats = { firstTokenMs, totalMs: performance.now() - started, usage };
+      const stats: TurnStats = {
+        firstTokenMs,
+        totalMs: performance.now() - started,
+        usage: {
+          promptTokens: result.usage.promptTokens,
+          outputTokens: result.usage.outputTokens,
+          tokensPerSecond: result.usage.tokensPerSecond,
+          loadMs: result.usage.loadMs,
+        },
+        steps: result.steps,
+        toolCalls: result.toolCalls,
+      };
       post({ type: "done", stats });
     } catch (err) {
-      const aborted = err instanceof ProviderError && err.code === "aborted";
-      // Keep a partial reply so the conversation still makes sense; drop the question if nothing came back.
-      if (reply || aborted) this.history.push({ role: "assistant", content: reply || "(stopped)" });
-      else this.history.pop();
-      post(aborted ? { type: "done", stats: { firstTokenMs, totalMs: performance.now() - started }, stopped: true } : { type: "error", message: describe(err) });
+      const aborted = (err instanceof ProviderError && err.code === "aborted") || ac.signal.aborted;
+      // Keep the question and a stub reply so the conversation still makes sense; drop both if nothing came back.
+      if (reply || aborted) {
+        this.history = this.history.slice(0, historyLength + 1);
+        this.history.push({ role: "assistant", content: reply || "(stopped)" });
+      } else this.history = this.history.slice(0, historyLength);
+      if (!aborted) log.error(`Chat failed: ${describe(err)}`);
+      post(
+        aborted
+          ? { type: "done", stats: { firstTokenMs, totalMs: performance.now() - started }, stopped: true }
+          : { type: "error", message: describe(err) },
+      );
     } finally {
       this.abort = undefined;
     }
+  }
+
+  /** Picks the workspace folder, reads its instructions and git state, and builds the system prompt. */
+  private async startConversation(agent: boolean): Promise<Conversation> {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const editorUri = vscode.window.activeTextEditor?.document.uri;
+    const folder = (editorUri && vscode.workspace.getWorkspaceFolder(editorUri)) ?? folders[0];
+    if (!folder || folder.uri.scheme !== "file") {
+      return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: agent ? "no folder open" : "" };
+    }
+    const tools = new WorkspaceTools({
+      root: folder.uri.fsPath,
+      gitPath: gitExecutable(),
+      maxResultChars: Math.min(24_000, Math.round(this.session.settings.chatContextTokens * 0.6)),
+    });
+    if (!agent) return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: "" };
+    const files = await tools.files().catch(() => [] as string[]);
+    const [git, standards] = await Promise.all([tools.gitInfo().catch(() => undefined), loadStandards(tools.root, files)]);
+    const system = systemPrompt({
+      workspaceName: folder.name,
+      root: tools.root,
+      otherFolders: folders.filter((f) => f !== folder).map((f) => f.name),
+      git,
+      topLevel: topLevel(files),
+      fileCount: files.length,
+      standards,
+      toolsEnabled: true,
+      date: new Date().toISOString().slice(0, 10),
+    });
+    log.info(
+      `Agent workspace ${folder.name}: ${files.length} files, ${git?.branch ?? "no git"}, instructions: ${standards.instructions.map((f) => f.path).join(", ") || "none"}; system prompt ${system.length} chars`,
+    );
+    const label = `${folder.name}${git?.branch ? ` · ${git.branch}` : ""}${standards.instructions.length ? ` · ${standards.instructions.map((f) => f.path).join(", ")}` : ""}`;
+    return { system, tools, label };
   }
 
   private async refreshModels(): Promise<void> {
@@ -173,6 +268,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       think: s.chatThink,
       contextTokens: s.chatContextTokens,
       endpoint: `${s.provider} at ${s.endpoint}`,
+      agent: s.chatAgent,
     });
   }
 
@@ -206,10 +302,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 </header>
 <div id="meta"></div>
 <main id="log" aria-live="polite">
-  <div id="empty">Ask anything. Shift+Enter for a new line.</div>
+  <div id="empty">Ask about this workspace: review the branch, explain a file, find where something happens. The model reads the code itself. Shift+Enter for a new line.</div>
 </main>
 <footer>
-  <textarea id="input" rows="3" placeholder="Ask the model…"></textarea>
+  <textarea id="input" rows="3" placeholder="Ask about the code, or review this branch…"></textarea>
   <div class="row">
     <label class="toggle" title="Send the editor's selected code with your message"><input type="checkbox" id="sel" checked> Include selection</label>
     <span class="spacer"></span>
@@ -237,4 +333,49 @@ function currentSelection(): { code: string; file: string; language: string; lin
     language: editor.document.languageId,
     lines: start.line === end.line ? `line ${start.line + 1}` : `lines ${start.line + 1}-${end.line + 1}`,
   };
+}
+
+/** The active editor's file relative to the agent's workspace, with the cursor line. */
+function activeFile(tools: WorkspaceTools): string | undefined {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.uri.scheme !== "file") return undefined;
+  const rel = tools.rel(editor.document.uri.fsPath);
+  if (rel.startsWith("..")) return undefined;
+  return `${rel}, line ${editor.selection.active.line + 1}`;
+}
+
+/** The git executable VS Code's git extension uses, which honours the user's git.path setting. */
+function gitExecutable(): string | undefined {
+  try {
+    const ext = vscode.extensions.getExtension<{ getAPI(v: 1): { git: { path: string } } }>("vscode.git");
+    return ext?.isActive ? ext.exports.getAPI(1).git.path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One line for the chat panel describing a tool call. */
+export function toolLabel(name: string, args: Record<string, unknown> | undefined): string {
+  const a = args ?? {};
+  const s = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : typeof a[k] === "number" ? String(a[k]) : "");
+  switch (name) {
+    case "read_file": {
+      const range = s("start_line") || s("end_line") ? ` (lines ${s("start_line") || "1"}-${s("end_line") || "end"})` : "";
+      return `Read ${s("path")}${range}`;
+    }
+    case "list_files":
+      return `List ${s("pattern") ? `${s("pattern")} in ` : ""}${s("path") || "workspace"}`;
+    case "search":
+      return `Search /${s("pattern")}/${s("path") ? ` in ${s("path")}` : ""}${s("glob") ? ` (${s("glob")})` : ""}`;
+    case "git_status":
+      return "Git status";
+    case "git_diff":
+      return `Git diff${a.uncommitted_only ? " (uncommitted)" : s("base") ? ` vs ${s("base")}` : " vs base"}${s("path") ? ` ${s("path")}` : ""}${a.stat_only ? " (summary)" : ""}`;
+    case "git_log":
+      return `Git log${s("range") ? ` ${s("range")}` : ""}${s("path") ? ` ${s("path")}` : ""}`;
+    case "git_show":
+      return `Git show ${s("commit")}${s("path") ? ` ${s("path")}` : ""}`;
+    default:
+      return name;
+  }
 }
