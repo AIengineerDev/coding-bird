@@ -802,7 +802,7 @@ export function checkRef(ref: string): string {
   return r;
 }
 
-/** Converts a glob (*, **, ?, {a,b}) to an anchored regular expression. */
+/** Converts a glob (*, **, ?, {a,b}, [...]) to an anchored regular expression. */
 export function globToRegExp(glob: string): RegExp {
   let re = "";
   for (let i = 0; i < glob.length; i++) {
@@ -816,7 +816,16 @@ export function globToRegExp(glob: string): RegExp {
         } else re += ".*";
       } else re += "[^/]*";
     } else if (c === "?") re += "[^/]";
-    else if (c === "{") re += "(?:";
+    else if (c === "[") {
+      const close = glob.indexOf("]", i + 1);
+      if (close === -1) re += "\\[";
+      else {
+        let body = glob.slice(i + 1, close);
+        if (body.startsWith("!")) body = "^" + body.slice(1); // glob negation becomes regex negation
+        re += "[" + body.replace(/\\/g, "\\\\") + "]";
+        i = close;
+      }
+    } else if (c === "{") re += "(?:";
     else if (c === "}") re += ")";
     else if (c === ",") re += glob.slice(0, i).lastIndexOf("{") > glob.slice(0, i).lastIndexOf("}") ? "|" : ",";
     else re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");

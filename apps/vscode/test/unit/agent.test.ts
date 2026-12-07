@@ -149,6 +149,17 @@ describe("helpers", () => {
     expect(globToRegExp("*.{ts,tsx}").test("a.tsx")).toBe(true);
   });
 
+  it("matches glob character classes", () => {
+    expect(globToRegExp("*.[jt]s").test("a.ts")).toBe(true);
+    expect(globToRegExp("*.[jt]s").test("a.tsx")).toBe(false);
+    expect(globToRegExp("data[0-9].txt").test("data1.txt")).toBe(true);
+    expect(globToRegExp("data[0-9].txt").test("data10.txt")).toBe(false);
+    expect(globToRegExp("file[!0-9].txt").test("filea.txt")).toBe(true);
+    expect(globToRegExp("file[!0-9].txt").test("file5.txt")).toBe(false);
+    expect(globToRegExp("[.]env").test(".env")).toBe(true);
+    expect(globToRegExp("[.]env").test("xenv")).toBe(false);
+  });
+
   it("flags secret files", () => {
     for (const f of [".env", ".env.local", "certs/server.key", "id_rsa", "serviceAccount.json", "x-firebase-adminsdk-abc.json"]) {
       expect(isSensitive(f), f).toBe(true);
