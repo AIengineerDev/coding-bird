@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProvider, type ChatMessage } from "@nct/providers";
+import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, runAgent, systemPrompt, topLevel } from "../../src/agent/agent.js";
+import { compact, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
-import { editPreview, isRiskyCommand, needsApproval } from "../../src/agent/approval.js";
+import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
 import { checkRef, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
 import { readFileSync, existsSync } from "node:fs";
 
@@ -261,6 +261,52 @@ describe("agent loop", () => {
     }
   });
 
+  it("tells the model to wrap up at three quarters of the budget and reports hitting the limit", async () => {
+    // A model that calls a tool whenever it may: it only stops when the loop takes the tools away.
+    const seen: ChatRequest[] = [];
+    const busy = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        seen.push({ ...req, messages: [...req.messages] });
+        if (req.tools) req.onToolCalls?.([{ id: `c${seen.length}`, name: "git_status", arguments: {}, rawArguments: "{}" }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: busy, request: { model: "m" }, messages, tools: tools(), maxSteps: 8 });
+    expect(result.hitStepLimit).toBe(true);
+    expect(result.text).toBe("Done.");
+    expect(result.steps).toBe(9);
+    expect(wrapUpStep(8)).toBe(7);
+    const notes = messages.filter((m) => m.role === "user").map((m) => m.content);
+    expect(notes).toHaveLength(3);
+    expect(notes[1]).toMatch(/used 6 of 8 tool steps.*2 are left.*run the project's checks/s);
+    expect(notes[2]).toMatch(/used 8 tool steps/);
+    // The wrap-up note goes in before the 7th request, once.
+    expect(seen.at(5)!.messages.some((m) => m.content.includes("Wrap up"))).toBe(false);
+    expect(seen.at(6)!.messages.at(-1)!.content).toContain("Wrap up");
+  });
+
+  it("does not report the limit when the model answers in time", async () => {
+    const quick = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat() {
+        yield "Answer.";
+      },
+    } as unknown as Provider;
+    const result = await runAgent({ provider: quick, request: { model: "m" }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 4 });
+    expect(result).toMatchObject({ hitStepLimit: false, steps: 1, text: "Answer." });
+    expect(wrapUpStep(4)).toBeUndefined();
+  });
+
+  it("states the step budget in the system prompt", () => {
+    const base = { workspaceName: "w", root, otherFolders: [], git: undefined, topLevel: [], fileCount: 0, standards: { instructions: [], nested: [], configs: [], scripts: {}, packageManager: undefined }, toolsEnabled: true, canWrite: true, date: "2026-12-07" };
+    expect(systemPrompt({ ...base, maxSteps: 60 })).toContain("You have 60 tool steps per message");
+    expect(systemPrompt(base)).not.toContain("tool steps per message");
+  });
+
   it("elides old tool results when the context fills up", () => {
     const big = "x".repeat(20_000);
     const messages: ChatMessage[] = [
@@ -365,6 +411,35 @@ describe("approval", () => {
     }
     for (const c of ["npm run lint && npm run type-check", "npx vitest run", "git status", "git diff main", "ls > /dev/null", "rm dist/a.js"]) {
       expect(isRiskyCommand(c), c).toBe(false);
+    }
+  });
+
+  it("lets the agent remove files it created in this chat without asking", () => {
+    const created = new Set(["tmp/block.ts", "scratch.txt"]);
+    expect(isScratchCleanup("rm -f tmp/block.ts", created)).toBe(true);
+    expect(isScratchCleanup("rm ./scratch.txt tmp/block.ts", created)).toBe(true);
+    expect(isScratchCleanup("rm -f src/index.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f /tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f tmp/../tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -rf tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f tmp/*.ts", created)).toBe(false);
+    expect(isRiskyInChat("rm -f tmp/block.ts && git status", created)).toBe(false);
+    expect(isRiskyInChat("rm -f tmp/block.ts && git push", created)).toBe(true);
+    expect(isRiskyInChat("rm -f tmp/block.ts; rm -f src/a.ts", created)).toBe(true);
+    expect(isRiskyInChat("rm -f tmp/block.ts")).toBe(true);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none, created)).toBe(false);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none)).toBe(true);
+  });
+
+  it("tracks the files write_file creates, not the ones it replaces", async () => {
+    const t = new WorkspaceTools({ root, write: true });
+    const page = readFileSync(join(root, "src/app/page.tsx"), "utf8");
+    try {
+      expect((await t.run("write_file", { path: "tmp/new-scratch.ts", content: "x" })).ok).toBe(true);
+      expect((await t.run("write_file", { path: "src/app/page.tsx", content: page })).ok).toBe(true);
+      expect([...t.created]).toEqual(["tmp/new-scratch.ts"]);
+    } finally {
+      rmSync(join(root, "tmp"), { recursive: true, force: true });
     }
   });
 

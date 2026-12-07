@@ -252,6 +252,15 @@
           current.steps.appendChild(n);
         } else add("notice", escapeHtml(m.text));
         break;
+      case "stepLimit": {
+        const n = document.createElement("div");
+        n.className = "step-limit";
+        n.innerHTML = `<span></span><button class="continue">Continue</button>`;
+        n.querySelector("span").textContent = m.text;
+        log.appendChild(n);
+        scrollDown();
+        break;
+      }
       case "done":
         if (current) {
           for (const seg of current.segs || []) finishThinking(seg);
@@ -340,6 +349,12 @@
   log.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
+    if (btn.classList.contains("continue")) {
+      if (busy) return;
+      btn.closest(".step-limit")?.querySelector("button")?.remove();
+      vscode.postMessage({ type: "send", text: "Continue where you left off.", includeSelection: false });
+      return;
+    }
     const card = btn.closest(".approval");
     if (card) {
       if (btn.dataset.d) vscode.postMessage({ type: "approve", id: card.dataset.id, decision: btn.dataset.d });

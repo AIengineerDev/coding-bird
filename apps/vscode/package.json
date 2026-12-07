@@ -103,10 +103,10 @@
         },
         "newcodingtool.chat.maxSteps": {
           "type": "number",
-          "default": 40,
+          "default": 60,
           "minimum": 1,
           "maximum": 200,
-          "description": "Most tool-calling steps the chat model may take for one message before it has to answer."
+          "description": "Most tool-calling steps the chat model may take for one message before it has to answer. At three quarters of the limit the model is told to run the checks and wrap up; at the limit the panel offers Continue."
         },
         "newcodingtool.chat.permissions": {
           "type": "string",

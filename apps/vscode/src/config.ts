@@ -60,7 +60,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatThink: typeof think === "boolean" ? think : true,
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
-    chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 40,
+    chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 60,
     chatPermissions: (PERMISSIONS as string[]).includes(perms ?? "") ? (perms as Permissions) : "ask",
     autocompleteModel: (cfg.get<string>("autocomplete.model") ?? "").trim(),
     timeoutMs: Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 120) * 1000,

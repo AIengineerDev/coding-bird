@@ -1,7 +1,7 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
 import { runAgent, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
-import { approvalKind, editPreview, isRiskyCommand, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
+import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
 import { WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
 import { SECTION } from "./config.js";
@@ -227,6 +227,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         toolCalls: result.toolCalls,
       };
       post({ type: "done", stats });
+      if (result.hitStepLimit) {
+        post({
+          type: "stepLimit",
+          text: `Stopped after ${s.chatMaxSteps} tool steps, the limit for one message. The work may be unfinished.`,
+        });
+      }
     } catch (err) {
       const aborted = (err instanceof ProviderError && err.code === "aborted") || ac.signal.aborted;
       // Keep the question and a stub reply so the conversation still makes sense; drop both if nothing came back.
@@ -266,8 +272,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         return tools.run(name, args, signal);
       }
       if (kind === "edit") previews.set(id, preview.body);
-      if (needsApproval(name, args, this.session.settings.chatPermissions, this.allowed)) {
-        const risky = kind === "command" && isRiskyCommand(String(args.command ?? ""));
+      if (needsApproval(name, args, this.session.settings.chatPermissions, this.allowed, tools.created)) {
+        const risky = kind === "command" && isRiskyInChat(String(args.command ?? ""), tools.created);
         const decision = await this.askApproval(id, kind, preview, risky, signal);
         if (decision === "deny") {
           return {
@@ -353,6 +359,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       standards,
       toolsEnabled: true,
       canWrite: writable,
+      maxSteps: this.session.settings.chatMaxSteps,
       date: new Date().toISOString().slice(0, 10),
     });
     log.info(

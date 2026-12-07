@@ -243,6 +243,8 @@ export class WorkspaceTools {
   private readonly shell: string;
   readonly specs: ToolSpec[];
   readonly canWrite: boolean;
+  /** Files write_file created (they did not exist before), workspace-relative with "/" separators. */
+  readonly created = new Set<string>();
 
   constructor(opts: WorkspaceToolsOptions) {
     this.root = resolve(opts.root);
@@ -476,6 +478,7 @@ export class WorkspaceTools {
   private async writeFile(path: string, content: string): Promise<ToolOutput> {
     const plan = await this.planWrite(path);
     await this.access.write(plan.abs, content);
+    if (plan.before === undefined) this.created.add(plan.rel);
     this.fileCache = undefined;
     const lines = content.split("\n").length;
     return {

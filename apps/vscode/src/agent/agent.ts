@@ -46,6 +46,8 @@ export interface AgentResult {
   /** The final answer's text. */
   text: string;
   steps: number;
+  /** The loop used all `maxSteps` and made the model answer: the work may be unfinished. */
+  hitStepLimit: boolean;
   toolCalls: number;
   usage: AgentUsage;
 }
@@ -60,6 +62,14 @@ export interface AgentUsage {
   loadMs?: number;
 }
 
+/** Share of the step budget after which the model is told to verify and wrap up. */
+export const WRAP_UP_AT = 0.75;
+
+/** The step at which the wrap-up note goes in, or undefined when the budget is too small for one. */
+export function wrapUpStep(maxSteps: number): number | undefined {
+  return maxSteps >= 8 ? Math.floor(maxSteps * WRAP_UP_AT) + 1 : undefined;
+}
+
 /** Characters per token for budgeting; code and JSON pack fewer characters into a token than prose. */
 const CHARS_PER_TOKEN = 3.2;
 
@@ -71,11 +81,21 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   let toolCalls = 0;
   let step = 0;
   let finalText = "";
+  let hitStepLimit = false;
+  const wrapUp = wrapUpStep(opts.maxSteps);
 
   for (;;) {
     step++;
     const lastStep = step > opts.maxSteps;
+    if (tools && step === wrapUp) {
+      const used = step - 1;
+      messages.push({
+        role: "user",
+        content: `You have used ${used} of ${opts.maxSteps} tool steps for this message; ${opts.maxSteps - used} are left. Wrap up: if you changed files, run the project's checks (lint, type-check, tests) now, fix what fails, and answer before the steps run out.`,
+      });
+    }
     if (lastStep) {
+      hitStepLimit = true;
       messages.push({
         role: "user",
         content: `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
@@ -152,7 +172,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   }
 
   if (decodeSeconds > 0) usage.tokensPerSecond = usage.outputTokens / decodeSeconds;
-  return { text: finalText, steps: step, toolCalls, usage };
+  return { text: finalText, steps: step, hitStepLimit, toolCalls, usage };
 }
 
 /**
@@ -196,6 +216,8 @@ export interface PromptContext {
   toolsEnabled: boolean;
   /** The model has edit_file, write_file and run_command. */
   canWrite?: boolean;
+  /** Tool steps allowed per message. */
+  maxSteps?: number;
   date: string;
 }
 
@@ -208,7 +230,8 @@ export function systemPrompt(c: PromptContext): string {
 How to work:
 - Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
 - When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
-- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again.
+- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Read several files in one step when you can, and keep steps in hand to run the checks and fix failures before you answer.` : ""}
+- Think briefly between tool calls: decide the next step and take it. Save longer reasoning for when something fails or the design is unclear.
 - The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
 - When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
