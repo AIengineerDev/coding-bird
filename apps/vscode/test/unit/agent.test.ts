@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, dropOldThinking, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
+import { compact, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
 import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
 import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
@@ -309,25 +309,13 @@ describe("agent loop", () => {
     // First step, after the failure (3), wrap-up (7), and the forced answer (9).
     expect(thinkFlags).toEqual([true, false, true, false, false, false, true, false, true]);
     expect(result.usage.thinkingSteps).toBe(4);
-    // Older reasoning is dropped before each request: only the last request's input and the final answer keep theirs.
-    expect(messages.filter((m) => m.thinking).length).toBe(2);
+    // History stays append-only so the backend can reuse its cached prefix: no earlier message is changed.
+    expect(messages.filter((m) => m.thinking).length).toBe(9);
 
     thinkFlags.length = 0;
     n = 0;
     await runAgent({ provider: busy, request: { model: "m", think: false }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 2, thinking: "adaptive" });
     expect(thinkFlags.every((t) => t === false)).toBe(true);
-  });
-
-  it("drops the reasoning of older assistant messages", () => {
-    const messages: ChatMessage[] = [
-      { role: "user", content: "q" },
-      { role: "assistant", content: "", thinking: "aaaa" },
-      { role: "tool", content: "r" },
-      { role: "assistant", content: "", thinking: "bb" },
-      { role: "tool", content: "r" },
-    ];
-    expect(dropOldThinking(messages)).toBe(4);
-    expect(messages.map((m) => m.thinking)).toEqual([undefined, undefined, undefined, "bb", undefined]);
   });
 
   it("does not report the limit when the model answers in time", async () => {

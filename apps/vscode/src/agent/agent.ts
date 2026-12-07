@@ -65,7 +65,7 @@ export interface AgentUsage {
   promptTokens?: number;
   /** Tokens generated over all steps, reasoning included. */
   outputTokens: number;
-  /** Prompt tokens the backend processed over all steps (cached prefixes are not counted when it reports them). */
+  /** Prompt tokens over all steps as the backend reports them; Ollama counts the cached prefix too. */
   promptTokensTotal: number;
   /** Steps the model was allowed to think on. */
   thinkingSteps: number;
@@ -115,7 +115,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         content: `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
       });
     }
-    dropOldThinking(messages);
+    // History is append-only between compactions: Ollama reuses the cached prefix of the previous request,
+    // and changing an earlier message (even dropping its reasoning) makes it process everything after it again.
     compact(messages, opts.request.contextTokens);
     events.onStep?.(step);
 
@@ -201,28 +202,6 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 }
 
 /**
- * Drops the reasoning of all but the latest assistant message. Reasoning matters for the step that
- * follows it; after that it only fills the context, and is sent back with every later request.
- */
-export function dropOldThinking(messages: ChatMessage[]): number {
-  let last = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages.at(i)!.role === "assistant") {
-      last = i;
-      break;
-    }
-  }
-  let freed = 0;
-  messages.forEach((m, i) => {
-    if (i !== last && m.thinking) {
-      freed += m.thinking.length;
-      delete m.thinking;
-    }
-  });
-  return freed;
-}
-
-/**
  * Keeps the conversation inside the context window. Ollama would otherwise drop the start of the
  * prompt silently, system message included. Old tool results go first (the model can call the tool
  * again), then old reasoning; the system message and the latest step are never touched.
@@ -283,7 +262,7 @@ How to work:
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
 - When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
 - Refer to code as path:line so the user can jump to it. When you finish a change, say in a few lines what you changed and how you checked it.
-- Be concise.`
+- Be terse in every message: short plain sentences, no filler, no restating what the tools already showed.`
       : `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
 
 How to work:
