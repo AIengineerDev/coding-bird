@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
+import { createProvider, ProviderError, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
+import { compact, isMalformedToolCall, looksCutOff, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
 import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
 import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
@@ -316,6 +316,46 @@ describe("agent loop", () => {
     n = 0;
     await runAgent({ provider: busy, request: { model: "m", think: false }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 2, thinking: "adaptive" });
     expect(thinkFlags.every((t) => t === false)).toBe(true);
+  });
+
+  it("asks the model to resend a tool call the backend could not parse", async () => {
+    let n = 0;
+    const flaky = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        n++;
+        if (n === 1) throw new ProviderError("http_error", "Ollama: XML syntax error on line 3: element <function> closed by </parameter>");
+        if (n === 2) {
+          // The backend dropped the call and kept only the announcement.
+          yield "All checks pass. Let me review the final diff:\n";
+          return;
+        }
+        if (n === 3) req.onToolCalls?.([{ id: "c3", name: "git_status", arguments: {}, rawArguments: "{}" }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: flaky, request: { model: "m" }, messages, tools: tools(), maxSteps: 10 });
+    expect(result.text).toBe("Done.");
+    expect(result.toolCalls).toBe(1);
+    expect(messages.filter((m) => m.role === "user" && m.content.includes("did not come through"))).toHaveLength(2);
+  });
+
+  it("gives up after a few malformed tool calls and leaves other errors alone", async () => {
+    const broken = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat() {
+        throw new ProviderError("http_error", "Ollama: XML syntax error on line 1");
+      },
+    } as unknown as Provider;
+    await expect(runAgent({ provider: broken, request: { model: "m" }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 10 })).rejects.toThrow(/XML syntax/);
+    expect(isMalformedToolCall(new ProviderError("http_error", "Ollama: XML syntax error on line 3"))).toBe(true);
+    expect(isMalformedToolCall(new ProviderError("http_error", "Ollama: model failed to load"))).toBe(false);
+    expect(isMalformedToolCall(new ProviderError("timeout", "Ollama sent nothing for 120 s."))).toBe(false);
+    expect(looksCutOff("Let me check the tests:\n")).toBe(true);
+    expect(looksCutOff("Fixed the retry loop and checked it with pnpm test.")).toBe(false);
   });
 
   it("does not report the limit when the model answers in time", async () => {

@@ -91,6 +91,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   const usage: AgentUsage = { outputTokens: 0, promptTokensTotal: 0, thinkingSteps: 0 };
   const mode: ThinkingMode = opts.thinking ?? "always";
   let lastFailed = false;
+  // Retries left for a tool call the backend could not parse; a few per message is enough to get past a slip.
+  let resends = MAX_RESENDS;
   let decodeSeconds = 0;
   let toolCalls = 0;
   let step = 0;
@@ -156,6 +158,14 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         step--;
         continue;
       }
+      if (err instanceof ProviderError && tools && resends > 0 && isMalformedToolCall(err)) {
+        // The model's tool call was garbled (Nemotron and Qwen write XML that Ollama parses). Tell the model and let it
+        // send the call again instead of ending the message. The note is appended, so the cached prefix still matches.
+        resends--;
+        lastFailed = true;
+        messages.push({ role: "user", content: RESEND_NOTE });
+        continue;
+      }
       throw err;
     }
 
@@ -173,6 +183,15 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       ...(thinking ? { thinking } : {}),
       ...(calls.length ? { toolCalls: calls } : {}),
     });
+
+    if (calls.length === 0 && tools && !lastStep && resends > 0 && looksCutOff(text)) {
+      // A reply that announces a step ("Let me review the diff:") and stops: the backend dropped a tool call it could
+      // not parse. Ask once for the call instead of taking the announcement as the answer.
+      resends--;
+      lastFailed = true;
+      messages.push({ role: "user", content: RESEND_NOTE });
+      continue;
+    }
 
     if (calls.length === 0 || !tools) {
       finalText = text;
@@ -199,6 +218,20 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 
   if (decodeSeconds > 0) usage.tokensPerSecond = usage.outputTokens / decodeSeconds;
   return { text: finalText, steps: step, hitStepLimit, toolCalls, usage };
+}
+
+const MAX_RESENDS = 3;
+const RESEND_NOTE =
+  "Your last tool call did not come through: it was not well-formed. Send it again as one valid tool call. If you are done, answer instead.";
+
+/** A backend error caused by a tool call the model wrote badly, not by the backend itself. */
+export function isMalformedToolCall(err: ProviderError): boolean {
+  return err.code === "http_error" && /XML syntax error|tool call|parse.*(tool|function|argument)|invalid character/i.test(err.message);
+}
+
+/** The reply ends by announcing a step it never took, e.g. "Let me review the final diff:". */
+export function looksCutOff(text: string): boolean {
+  return /:\s*$/.test(text) && text.trim().length > 0;
 }
 
 /**
