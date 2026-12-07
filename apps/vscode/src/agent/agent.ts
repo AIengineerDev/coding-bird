@@ -38,9 +38,17 @@ export interface AgentOptions {
   messages: ChatMessage[];
   tools: ToolRunner | undefined;
   maxSteps: number;
+  /**
+   * When `request.think` allows thinking: "always" thinks on every step; "adaptive" thinks on the first
+   * step, after a failed tool call, at the wrap-up note and at the limit, and answers directly otherwise.
+   * Default "always".
+   */
+  thinking?: ThinkingMode;
   signal?: AbortSignal;
   events?: AgentEvents;
 }
+
+export type ThinkingMode = "always" | "adaptive";
 
 export interface AgentResult {
   /** The final answer's text. */
@@ -55,8 +63,12 @@ export interface AgentResult {
 export interface AgentUsage {
   /** Prompt size of the last model call: how full the context is. */
   promptTokens?: number;
-  /** Tokens generated over all steps. */
+  /** Tokens generated over all steps, reasoning included. */
   outputTokens: number;
+  /** Prompt tokens the backend processed over all steps (cached prefixes are not counted when it reports them). */
+  promptTokensTotal: number;
+  /** Steps the model was allowed to think on. */
+  thinkingSteps: number;
   /** Average decode speed over all steps. */
   tokensPerSecond?: number;
   loadMs?: number;
@@ -76,7 +88,9 @@ const CHARS_PER_TOKEN = 3.2;
 export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   const { provider, messages, events = {}, signal } = opts;
   let tools = opts.tools;
-  const usage: AgentUsage = { outputTokens: 0 };
+  const usage: AgentUsage = { outputTokens: 0, promptTokensTotal: 0, thinkingSteps: 0 };
+  const mode: ThinkingMode = opts.thinking ?? "always";
+  let lastFailed = false;
   let decodeSeconds = 0;
   let toolCalls = 0;
   let step = 0;
@@ -101,8 +115,15 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         content: `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
       });
     }
+    dropOldThinking(messages);
     compact(messages, opts.request.contextTokens);
     events.onStep?.(step);
+
+    // Thinking costs most of the generated tokens. In adaptive mode the model reasons where it pays off:
+    // planning the first move, recovering from a failure, wrapping up. Routine next steps go without.
+    const mayThink = opts.request.think !== false;
+    const think = !mayThink ? opts.request.think : mode === "always" || step === 1 || lastFailed || step === wrapUp || lastStep ? opts.request.think : false;
+    if (mayThink && think !== false) usage.thinkingSteps++;
 
     let text = "";
     let thinking = "";
@@ -110,6 +131,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     let stepUsage: ChatUsage | undefined;
     const req: ChatRequest = {
       ...opts.request,
+      think,
       messages,
       signal,
       tools: tools && !lastStep ? tools.specs : undefined,
@@ -139,6 +161,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     if (stepUsage) {
       usage.promptTokens = stepUsage.promptTokens ?? usage.promptTokens;
       usage.outputTokens += stepUsage.outputTokens ?? 0;
+      usage.promptTokensTotal += stepUsage.promptTokens ?? 0;
       if (stepUsage.outputTokens && stepUsage.tokensPerSecond) decodeSeconds += stepUsage.outputTokens / stepUsage.tokensPerSecond;
       if (stepUsage.loadMs) usage.loadMs = (usage.loadMs ?? 0) + stepUsage.loadMs;
     }
@@ -155,6 +178,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       break;
     }
 
+    lastFailed = false;
     for (const call of calls) {
       if (signal?.aborted) throw new ProviderError("aborted", "Request cancelled.");
       toolCalls++;
@@ -167,12 +191,35 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
             summary: "invalid arguments",
           };
       events.onToolResult?.(call, out);
+      if (!out.ok) lastFailed = true;
       messages.push({ role: "tool", content: out.text, toolCallId: call.id, toolName: call.name });
     }
   }
 
   if (decodeSeconds > 0) usage.tokensPerSecond = usage.outputTokens / decodeSeconds;
   return { text: finalText, steps: step, hitStepLimit, toolCalls, usage };
+}
+
+/**
+ * Drops the reasoning of all but the latest assistant message. Reasoning matters for the step that
+ * follows it; after that it only fills the context, and is sent back with every later request.
+ */
+export function dropOldThinking(messages: ChatMessage[]): number {
+  let last = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages.at(i)!.role === "assistant") {
+      last = i;
+      break;
+    }
+  }
+  let freed = 0;
+  messages.forEach((m, i) => {
+    if (i !== last && m.thinking) {
+      freed += m.thinking.length;
+      delete m.thinking;
+    }
+  });
+  return freed;
 }
 
 /**

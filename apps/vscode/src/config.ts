@@ -13,6 +13,8 @@ export interface Settings {
   chatContextTokens: number;
   /** Ask thinking models to reason before answering (Ollama `think`). */
   chatThink: boolean;
+  /** With chatThink: reason on every agent step instead of only where it pays off (first step, failures, wrap-up). */
+  chatThinkEveryStep: boolean;
   /** How long Ollama keeps the chat model loaded between messages. */
   chatKeepAlive: string;
   /** Let the chat model read the open workspace with tools (files, search, git). */
@@ -48,6 +50,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const ctx = cfg.get<number>("chat.contextTokens");
   const userModel = (cfg.get<string>("chat.model") ?? "").trim();
   const think = cfg.get<boolean>("chat.think");
+  const thinkEvery = cfg.get<boolean>("chat.thinkEveryStep");
   const agent = cfg.get<boolean>("chat.agent");
   const steps = cfg.get<number>("chat.maxSteps");
   const perms = cfg.get<string>("chat.permissions");
@@ -58,6 +61,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatModelFromProfile: !userModel && !!defaults.chatModel,
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
+    chatThinkEveryStep: thinkEvery === true,
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 60,

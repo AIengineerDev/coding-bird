@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
+import { compact, dropOldThinking, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
 import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
-import { checkRef, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
+import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
 import { readFileSync, existsSync } from "node:fs";
 
 let root: string;
@@ -288,6 +288,48 @@ describe("agent loop", () => {
     expect(seen.at(6)!.messages.at(-1)!.content).toContain("Wrap up");
   });
 
+  it("thinks only where it pays off in adaptive mode", async () => {
+    const thinkFlags: (boolean | undefined)[] = [];
+    let n = 0;
+    const busy = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        n++;
+        thinkFlags.push(req.think);
+        req.onThinking?.("plan");
+        // Step 2 reads a file that does not exist, so its tool result fails.
+        const call = n === 2 ? { name: "read_file", arguments: { path: "missing.ts" } } : { name: "git_status", arguments: {} };
+        if (req.tools) req.onToolCalls?.([{ id: `c${n}`, ...call, rawArguments: JSON.stringify(call.arguments) }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: busy, request: { model: "m", think: true }, messages, tools: tools(), maxSteps: 8, thinking: "adaptive" });
+    // First step, after the failure (3), wrap-up (7), and the forced answer (9).
+    expect(thinkFlags).toEqual([true, false, true, false, false, false, true, false, true]);
+    expect(result.usage.thinkingSteps).toBe(4);
+    // Older reasoning is dropped before each request: only the last request's input and the final answer keep theirs.
+    expect(messages.filter((m) => m.thinking).length).toBe(2);
+
+    thinkFlags.length = 0;
+    n = 0;
+    await runAgent({ provider: busy, request: { model: "m", think: false }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 2, thinking: "adaptive" });
+    expect(thinkFlags.every((t) => t === false)).toBe(true);
+  });
+
+  it("drops the reasoning of older assistant messages", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "q" },
+      { role: "assistant", content: "", thinking: "aaaa" },
+      { role: "tool", content: "r" },
+      { role: "assistant", content: "", thinking: "bb" },
+      { role: "tool", content: "r" },
+    ];
+    expect(dropOldThinking(messages)).toBe(4);
+    expect(messages.map((m) => m.thinking)).toEqual([undefined, undefined, undefined, "bb", undefined]);
+  });
+
   it("does not report the limit when the model answers in time", async () => {
     const quick = {
       kind: "ollama",
@@ -374,6 +416,16 @@ describe("changes", () => {
     expect(bad.ok).toBe(false);
     expect(bad.text).toContain("exit code 3");
     expect(bad.text).toContain("oops");
+  });
+
+  it("trims command output to its head and tail without config noise", async () => {
+    const t = new WorkspaceTools({ root, write: true });
+    const out = await t.run("run_command", { command: "for i in $(seq 1 3000); do echo line $i; done" });
+    expect(out.text.length).toBeLessThan(8_500);
+    expect(out.text).toContain("line 1\n");
+    expect(out.text).toContain("line 3000");
+    expect(out.text).toMatch(/characters cut/);
+    expect(dropNoise('npm warn Unknown project config "auto-install-peers". This will stop working.\nok\n\n\n\nend')).toBe("ok\n\nend");
   });
 
   it("kills a command on timeout and on stop", async () => {

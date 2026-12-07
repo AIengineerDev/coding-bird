@@ -182,6 +182,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         messages,
         tools: runner,
         maxSteps: s.chatMaxSteps,
+        thinking: s.chatThinkEveryStep ? "always" : "adaptive",
         signal: ac.signal,
         events: {
           onStep: (step) => post({ type: "step", step }),

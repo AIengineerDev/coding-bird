@@ -91,6 +91,11 @@
           "default": true,
           "description": "Let thinking models (such as Nemotron) reason before answering. The reasoning shows in a collapsible section of the chat panel. Ollama only."
         },
+        "newcodingtool.chat.thinkEveryStep": {
+          "type": "boolean",
+          "default": false,
+          "description": "With chat.think on, let the agent reason before every tool step. Off: it reasons on the first step, after a failed tool call and when wrapping up, and acts directly in between, which saves most of the tokens and time thinking costs."
+        },
         "newcodingtool.chat.keepAlive": {
           "type": "string",
           "default": "30m",
