@@ -89,6 +89,8 @@ const MAX_FILE_BYTES = 2_000_000;
 const MAX_READ_LINES = 600;
 const MAX_LIST = 400;
 const MAX_MATCHES = 150;
+/** Command output kept for the model. Test and lint runs put the failures and the summary at the end. */
+const MAX_COMMAND_CHARS = 12_000;
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
@@ -537,7 +539,7 @@ export class WorkspaceTools {
         this.fileCache = undefined;
         const secs = ((Date.now() - started) / 1000).toFixed(1);
         const status = error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
-        const body = headTail(stripAnsi(out).trimEnd(), this.maxChars);
+        const body = headTail(stripAnsi(out).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
         done({
           ok: !error && !killedBy && code === 0,
           text: `$ ${command}\n${status} (${secs} s)\n${body || "(no output)"}`,

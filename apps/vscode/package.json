@@ -103,10 +103,23 @@
         },
         "newcodingtool.chat.maxSteps": {
           "type": "number",
-          "default": 40,
+          "default": 80,
           "minimum": 1,
           "maximum": 200,
-          "description": "Most tool-calling steps the chat model may take for one message before it has to answer."
+          "description": "Most tool-calling steps the chat model may take for one message before it has to answer. At three quarters of the limit the model is told to finish up and run the checks."
+        },
+        "newcodingtool.chat.thinkPolicy": {
+          "type": "string",
+          "enum": [
+            "always",
+            "auto"
+          ],
+          "enumDescriptions": [
+            "Think before every agent step",
+            "Think on the first step, after a failed tool call or command, and near the step limit; skip it on routine steps such as reading the next file"
+          ],
+          "default": "always",
+          "markdownDescription": "When `chat.think` is on, which agent steps the model reasons on. `auto` writes far fewer tokens, so local models finish sooner."
         },
         "newcodingtool.chat.permissions": {
           "type": "string",

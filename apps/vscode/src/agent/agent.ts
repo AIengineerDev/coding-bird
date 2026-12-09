@@ -38,9 +38,16 @@ export interface AgentOptions {
   messages: ChatMessage[];
   tools: ToolRunner | undefined;
   maxSteps: number;
+  /**
+   * When thinking is on: "always" thinks on every step; "auto" thinks on the first step, after a tool
+   * failed, and when the step budget is nearly used up, and skips it on routine steps.
+   */
+  thinkPolicy?: ThinkPolicy;
   signal?: AbortSignal;
   events?: AgentEvents;
 }
+
+export type ThinkPolicy = "always" | "auto";
 
 export interface AgentResult {
   /** The final answer's text. */
@@ -58,6 +65,12 @@ export interface AgentUsage {
   /** Average decode speed over all steps. */
   tokensPerSecond?: number;
   loadMs?: number;
+  /** Characters of reasoning over all steps. */
+  thinkingChars: number;
+  /** Prompt tokens over all steps (each step's prompt counted once). */
+  promptTokensTotal: number;
+  /** Tool results replaced by a pointer because an identical result was already in the context. */
+  dedupedResults: number;
 }
 
 /** Characters per token for budgeting; code and JSON pack fewer characters into a token than prose. */
@@ -66,7 +79,10 @@ const CHARS_PER_TOKEN = 3.2;
 export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   const { provider, messages, events = {}, signal } = opts;
   let tools = opts.tools;
-  const usage: AgentUsage = { outputTokens: 0 };
+  const usage: AgentUsage = { outputTokens: 0, thinkingChars: 0, promptTokensTotal: 0, dedupedResults: 0 };
+  const thinkPolicy = opts.thinkPolicy ?? "always";
+  const warnAt = opts.maxSteps >= 8 ? Math.floor(opts.maxSteps * 0.75) : 0;
+  let lastFailed = false;
   let decodeSeconds = 0;
   let toolCalls = 0;
   let step = 0;
@@ -88,8 +104,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     let thinking = "";
     let calls: ToolCall[] = [];
     let stepUsage: ChatUsage | undefined;
+    const think =
+      opts.request.think && thinkPolicy === "auto" ? step === 1 || lastFailed || lastStep || (warnAt > 0 && step >= warnAt) : opts.request.think;
     const req: ChatRequest = {
       ...opts.request,
+      ...(opts.request.think !== undefined ? { think } : {}),
       messages,
       signal,
       tools: tools && !lastStep ? tools.specs : undefined,
@@ -118,11 +137,13 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 
     if (stepUsage) {
       usage.promptTokens = stepUsage.promptTokens ?? usage.promptTokens;
+      usage.promptTokensTotal += stepUsage.promptTokens ?? 0;
       usage.outputTokens += stepUsage.outputTokens ?? 0;
       if (stepUsage.outputTokens && stepUsage.tokensPerSecond) decodeSeconds += stepUsage.outputTokens / stepUsage.tokensPerSecond;
       if (stepUsage.loadMs) usage.loadMs = (usage.loadMs ?? 0) + stepUsage.loadMs;
     }
 
+    usage.thinkingChars += thinking.length;
     messages.push({
       role: "assistant",
       content: text,
@@ -135,6 +156,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       break;
     }
 
+    lastFailed = false;
+    const firstResult = messages.length;
     for (const call of calls) {
       if (signal?.aborted) throw new ProviderError("aborted", "Request cancelled.");
       toolCalls++;
@@ -147,12 +170,32 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
             summary: "invalid arguments",
           };
       events.onToolResult?.(call, out);
-      messages.push({ role: "tool", content: out.text, toolCallId: call.id, toolName: call.name });
+      if (!out.ok) lastFailed = true;
+      let content = out.text;
+      if (content.length > 400 && sameResultInContext(messages, call.name, content)) {
+        content = `[Same output as your earlier ${call.name} call above; nothing changed since. Use that result.]`;
+        usage.dedupedResults++;
+      }
+      messages.push({ role: "tool", content, toolCallId: call.id, toolName: call.name });
+    }
+    if (warnAt && step === warnAt && messages.length > firstResult) {
+      // Told only at the limit, the model used to stop mid-fix with failing checks.
+      const last = messages.at(-1)!;
+      last.content += `\n\n[Step ${step} of ${opts.maxSteps}: ${opts.maxSteps - step} steps left. Finish the change now, run the project's checks once, fix what fails, and answer.]`;
     }
   }
 
   if (decodeSeconds > 0) usage.tokensPerSecond = usage.outputTokens / decodeSeconds;
   return { text: finalText, steps: step, toolCalls, usage };
+}
+
+/** True when an earlier, not yet elided result of the same tool has exactly this text. */
+function sameResultInContext(messages: ChatMessage[], toolName: string, text: string): boolean {
+  for (let i = messages.length - 1; i > 0; i--) {
+    const m = messages[i]!;
+    if (m.role === "tool" && m.toolName === toolName && m.content === text) return true;
+  }
+  return false;
 }
 
 /**
@@ -208,7 +251,8 @@ export function systemPrompt(c: PromptContext): string {
 How to work:
 - Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
 - When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
-- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again.
+- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.
+- Each step is slow on a local model, so do more per step: call several tools at once when they don't depend on each other (for example, read all the files you need in one step), and read only the line ranges you need in long files.
 - The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
 - When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
@@ -218,6 +262,7 @@ How to work:
 
 How to work:
 - Explore before you answer. Use list_files and search to find the relevant code and read_file to read it. Read enough to be right, then stop calling tools and answer.
+- Call several tools at once when they don't depend on each other (for example, read all the files you need in one step).
 - For a review of the branch or of changes: call git_status and git_diff first, then read the surrounding code of changed files where the diff alone is not enough. Check the changes against the project instructions below. Report concrete problems (bugs, broken conventions, missing tests, risky changes) with file:line, most important first; skip praise and restating the diff.
 - Refer to code as path:line so the user can jump to it.
 - This conversation is read-only: you can't edit files or run commands. When a change is needed, show it as a code block or diff for the user to apply.

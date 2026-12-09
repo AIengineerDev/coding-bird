@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProvider, type ChatMessage } from "@nct/providers";
+import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compact, runAgent, systemPrompt, topLevel } from "../../src/agent/agent.js";
@@ -259,6 +259,63 @@ describe("agent loop", () => {
     } finally {
       await srv.close();
     }
+  });
+
+  /** A provider that calls `read_file` on the given path for `calls` steps, then answers. */
+  function scripted(calls: number, path = "src/app/page.tsx"): { provider: Provider; requests: ChatRequest[] } {
+    const requests: ChatRequest[] = [];
+    const provider = {
+      kind: "ollama",
+      baseUrl: "http://fake",
+      async *chat(req: ChatRequest) {
+        requests.push({ ...req, messages: req.messages.map((m) => ({ ...m })) });
+        if (req.think) req.onThinking?.("hmm");
+        if (requests.length <= calls && req.tools) {
+          req.onToolCalls?.([{ id: `c${requests.length}`, name: "read_file", arguments: { path }, rawArguments: "" }]);
+          return;
+        }
+        yield "done";
+      },
+    } as unknown as Provider;
+    return { provider, requests };
+  }
+
+  it("points at an identical earlier result instead of repeating it", async () => {
+    write("src/big.ts", Array.from({ length: 40 }, (_, i) => `export const value${i} = ${i};`).join("\n"));
+    const { provider } = scripted(2, "src/big.ts");
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider, request: { model: "m" }, messages, tools: tools(), maxSteps: 10 });
+    const results = messages.filter((m) => m.role === "tool");
+    expect(results[0]!.content).toContain("value39");
+    expect(results[1]!.content).toMatch(/^\[Same output as your earlier read_file call/);
+    expect(result.usage.dedupedResults).toBe(1);
+  });
+
+  it("warns the model when three quarters of the steps are used", async () => {
+    const { provider, requests } = scripted(8);
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    await runAgent({ provider, request: { model: "m" }, messages, tools: tools(), maxSteps: 8 });
+    const warned = messages.filter((m) => m.role === "tool" && m.content.includes("steps left"));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.content).toContain("Step 6 of 8: 2 steps left");
+    expect(requests).toHaveLength(9);
+  });
+
+  it("thinks only where it helps with the auto policy", async () => {
+    const { provider, requests } = scripted(3, "missing.ts");
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider, request: { model: "m", think: true }, messages, tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
+    // Step 1 thinks; reading a missing file fails, so every later step thinks too.
+    expect(requests.map((r) => r.think)).toEqual([true, true, true, true]);
+    expect(result.usage.thinkingChars).toBe(12);
+
+    const ok = scripted(3);
+    await runAgent({ provider: ok.provider, request: { model: "m", think: true }, messages: [{ role: "system", content: "s" }, { role: "user", content: "q" }], tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
+    expect(ok.requests.map((r) => r.think)).toEqual([true, false, false, false]);
+
+    const off = scripted(1);
+    await runAgent({ provider: off.provider, request: { model: "m", think: false }, messages: [{ role: "system", content: "s" }, { role: "user", content: "q" }], tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
+    expect(off.requests.map((r) => r.think)).toEqual([false, false]);
   });
 
   it("elides old tool results when the context fills up", () => {

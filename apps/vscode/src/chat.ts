@@ -182,6 +182,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         messages,
         tools: runner,
         maxSteps: s.chatMaxSteps,
+        thinkPolicy: s.chatThinkPolicy,
         signal: ac.signal,
         events: {
           onStep: (step) => post({ type: "step", step }),
@@ -212,7 +213,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // Keep what the loop added (tool calls and results) so follow-up questions can build on it.
       this.history = messages.slice(1);
       log.info(
-        `Agent ${s.chatModel}: ${result.steps} step(s), ${result.toolCalls} tool call(s), ${result.usage.outputTokens} tokens out, context ${result.usage.promptTokens ?? "?"} tokens, ${Math.round(performance.now() - started)} ms`,
+        `Agent ${s.chatModel}: ${result.steps} step(s), ${result.toolCalls} tool call(s), ${result.usage.outputTokens} tokens out (${result.usage.thinkingChars} chars of thinking), context ${result.usage.promptTokens ?? "?"} tokens, ${result.usage.promptTokensTotal} prompt tokens over all steps, ${result.usage.dedupedResults} repeated result(s) skipped, ${Math.round(performance.now() - started)} ms`,
       );
       const stats: TurnStats = {
         firstTokenMs,
