@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { createProvider, ProviderError, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, isMalformedToolCall, looksCutOff, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
+import { compact, isMalformedToolCall, looksCutOff, runAgent, stepThink, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
 import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
 import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
@@ -289,7 +289,7 @@ describe("agent loop", () => {
   });
 
   it("thinks only where it pays off in adaptive mode", async () => {
-    const thinkFlags: (boolean | undefined)[] = [];
+    const thinkFlags: ChatRequest["think"][] = [];
     let n = 0;
     const busy = {
       kind: "ollama",
@@ -316,6 +316,55 @@ describe("agent loop", () => {
     n = 0;
     await runAgent({ provider: busy, request: { model: "m", think: false }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 2, thinking: "adaptive" });
     expect(thinkFlags.every((t) => t === false)).toBe(true);
+  });
+
+  it("caps thinking on routine steps in tiered mode and totals usage", async () => {
+    const thinkFlags: ChatRequest["think"][] = [];
+    const stepUsage: number[] = [];
+    let n = 0;
+    const busy = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        n++;
+        thinkFlags.push(req.think);
+        req.onThinking?.("plan");
+        const call = n === 2 ? { name: "read_file", arguments: { path: "missing.ts" } } : { name: "git_status", arguments: {} };
+        if (req.tools) req.onToolCalls?.([{ id: `c${n}`, ...call, rawArguments: JSON.stringify(call.arguments) }]);
+        else yield "Done.";
+        req.onUsage?.({ promptTokens: 10, outputTokens: 5, prefillMs: 100, decodeMs: 250 });
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({
+      provider: busy,
+      request: { model: "m", think: true },
+      messages,
+      tools: tools(),
+      maxSteps: 8,
+      thinking: "tiered",
+      events: { onStepUsage: (step) => stepUsage.push(step) },
+    });
+    const m = "medium";
+    expect(thinkFlags).toEqual([true, m, true, m, m, m, true, m, true]);
+    expect(result.usage.thinkingSteps).toBe(9);
+    expect(result.usage.thinkingChars).toBe(36);
+    expect(result.usage.prefillMs).toBe(900);
+    expect(result.usage.decodeMs).toBe(2250);
+    expect(stepUsage).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it("picks each step's think value from the mode", () => {
+    expect(stepThink(true, "always", false)).toBe(true);
+    expect(stepThink(true, "adaptive", false)).toBe(false);
+    expect(stepThink(true, "adaptive", true)).toBe(true);
+    expect(stepThink(true, "tiered", false)).toBe("medium");
+    expect(stepThink("high", "tiered", false)).toBe("medium");
+    expect(stepThink("low", "tiered", false)).toBe("low");
+    expect(stepThink(true, "tiered", true)).toBe(true);
+    expect(stepThink(false, "tiered", false)).toBe(false);
+    expect(stepThink(undefined, "adaptive", false)).toBeUndefined();
+    expect(stepThink("medium", "always", true)).toBe("medium");
   });
 
   it("asks the model to resend a tool call the backend could not parse", async () => {

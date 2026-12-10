@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiKeySecretName, readSettings } from "../../src/config.js";
+import { agentThinking, apiKeySecretName, readSettings } from "../../src/config.js";
 
 const reader = (values: Record<string, unknown>) => ({ get: <T>(k: string) => values[k] as T | undefined });
 
@@ -13,6 +13,7 @@ describe("readSettings", () => {
       chatContextTokens: 32768,
       chatThink: true,
       chatThinkEveryStep: true,
+      chatThinkLevel: "full",
       chatKeepAlive: "30m",
       chatAgent: true,
       chatMaxSteps: 80,
@@ -20,6 +21,18 @@ describe("readSettings", () => {
       autocompleteModel: "",
       timeoutMs: 120_000,
     });
+  });
+
+  it("maps the thinking settings to the agent's think value and mode", () => {
+    const t = (chatThink: boolean, chatThinkEveryStep: boolean, chatThinkLevel: "full" | "tiered" | "medium") =>
+      agentThinking({ chatThink, chatThinkEveryStep, chatThinkLevel });
+    expect(t(true, true, "full")).toEqual({ think: true, mode: "always" });
+    expect(t(true, true, "tiered")).toEqual({ think: true, mode: "tiered" });
+    expect(t(true, true, "medium")).toEqual({ think: "medium", mode: "always" });
+    expect(t(true, false, "tiered")).toEqual({ think: true, mode: "adaptive" });
+    expect(t(false, true, "medium")).toEqual({ think: false, mode: "always" });
+    expect(readSettings(reader({ "chat.thinkLevel": "tiered" })).chatThinkLevel).toBe("tiered");
+    expect(readSettings(reader({ "chat.thinkLevel": "bogus" })).chatThinkLevel).toBe("full");
   });
 
   it("picks the default endpoint for the chosen provider", () => {

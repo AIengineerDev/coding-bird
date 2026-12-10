@@ -26,6 +26,8 @@ export interface AgentEvents {
   onStep?(step: number): void;
   onToolCall?(call: ToolCall): void;
   onToolResult?(call: ToolCall, out: ToolOutput): void;
+  /** A model call finished: its token counts and timings, as the backend reports them. */
+  onStepUsage?(step: number, usage: ChatUsage, think: ChatRequest["think"]): void;
   /** The model can't call tools; the loop carries on as plain chat. */
   onToolsUnsupported?(message: string): void;
 }
@@ -39,8 +41,9 @@ export interface AgentOptions {
   tools: ToolRunner | undefined;
   maxSteps: number;
   /**
-   * When `request.think` allows thinking: "always" thinks on every step; "adaptive" thinks on the first
-   * step, after a failed tool call, at the wrap-up note and at the limit, and answers directly otherwise.
+   * When `request.think` allows thinking: "always" thinks at `request.think` on every step. "adaptive" thinks on the
+   * key steps (the first step, after a failed tool call, at the wrap-up note and at the limit) and answers directly
+   * otherwise. "tiered" thinks fully on the key steps and at a capped level (`ROUTINE_THINK`) on routine steps.
    * Default "always".
    */
   thinking?: ThinkingMode;
@@ -48,7 +51,10 @@ export interface AgentOptions {
   events?: AgentEvents;
 }
 
-export type ThinkingMode = "always" | "adaptive";
+export type ThinkingMode = "always" | "adaptive" | "tiered";
+
+/** Reasoning level for routine steps in "tiered" mode. On Nemotron 3.5 Super it writes about a third of the reasoning tokens of full thinking. */
+export const ROUTINE_THINK = "medium";
 
 export interface AgentResult {
   /** The final answer's text. */
@@ -69,6 +75,12 @@ export interface AgentUsage {
   promptTokensTotal: number;
   /** Steps the model was allowed to think on. */
   thinkingSteps: number;
+  /** Characters of reasoning the model wrote over all steps. */
+  thinkingChars: number;
+  /** Time spent reading prompts (prefill) over all steps, in milliseconds, when the backend reports it. */
+  prefillMs: number;
+  /** Time spent generating (decode) over all steps, in milliseconds, when the backend reports it. */
+  decodeMs: number;
   /** Tool results replaced by a pointer because an identical result was already in the context. */
   dedupedResults: number;
   /** Average decode speed over all steps. */
@@ -90,7 +102,7 @@ const CHARS_PER_TOKEN = 3.2;
 export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   const { provider, messages, events = {}, signal } = opts;
   let tools = opts.tools;
-  const usage: AgentUsage = { outputTokens: 0, promptTokensTotal: 0, thinkingSteps: 0, dedupedResults: 0 };
+  const usage: AgentUsage = { outputTokens: 0, promptTokensTotal: 0, thinkingSteps: 0, thinkingChars: 0, prefillMs: 0, decodeMs: 0, dedupedResults: 0 };
   const mode: ThinkingMode = opts.thinking ?? "always";
   let lastFailed = false;
   // Retries left for a tool call the backend could not parse; a few per message is enough to get past a slip.
@@ -124,11 +136,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     compact(messages, opts.request.contextTokens);
     events.onStep?.(step);
 
-    // Thinking costs most of the generated tokens. In adaptive mode the model reasons where it pays off:
-    // planning the first move, recovering from a failure, wrapping up. Routine next steps go without.
-    const mayThink = opts.request.think !== false;
-    const think = !mayThink ? opts.request.think : mode === "always" || step === 1 || lastFailed || step === wrapUp || lastStep ? opts.request.think : false;
-    if (mayThink && think !== false) usage.thinkingSteps++;
+    // Thinking is most of the generated tokens, and generating is most of the time. The key steps (planning the first
+    // move, recovering from a failure, wrapping up) get the full budget. Adaptive mode skips thinking on routine steps;
+    // tiered mode caps it there instead, which keeps the model on track at a fraction of the tokens.
+    const think = stepThink(opts.request.think, mode, step === 1 || lastFailed || step === wrapUp || lastStep);
+    if (think !== undefined && think !== false) usage.thinkingSteps++;
 
     let text = "";
     let thinking = "";
@@ -177,7 +189,11 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       usage.promptTokensTotal += stepUsage.promptTokens ?? 0;
       if (stepUsage.outputTokens && stepUsage.tokensPerSecond) decodeSeconds += stepUsage.outputTokens / stepUsage.tokensPerSecond;
       if (stepUsage.loadMs) usage.loadMs = (usage.loadMs ?? 0) + stepUsage.loadMs;
+      usage.prefillMs += stepUsage.prefillMs ?? 0;
+      usage.decodeMs += stepUsage.decodeMs ?? 0;
+      events.onStepUsage?.(step, stepUsage, think);
     }
+    usage.thinkingChars += thinking.length;
 
     messages.push({
       role: "assistant",
@@ -229,6 +245,14 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 }
 
 const MAX_RESENDS = 3;
+
+/** The `think` value for one step: the requested setting on key steps, and on routine steps as the mode says. */
+export function stepThink(requested: ChatRequest["think"], mode: ThinkingMode, keyStep: boolean): ChatRequest["think"] {
+  if (requested === false || requested === undefined || keyStep || mode === "always") return requested;
+  if (mode === "adaptive") return false;
+  // Tiered: cap full thinking; a level the user already chose that is lower than full stays as it is.
+  return requested === true || requested === "high" ? ROUTINE_THINK : requested;
+}
 
 /** True when an earlier, not yet elided result of the same tool has exactly this text. */
 function sameResultInContext(messages: ChatMessage[], toolName: string, text: string): boolean {
@@ -307,7 +331,7 @@ export function systemPrompt(c: PromptContext): string {
 How to work:
 - Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
 - When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
-- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Read several files in one step when you can, and keep steps in hand to run the checks and fix failures before you answer.` : ""}
+- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Every step costs a full model turn, so batch: call several tools in one step whenever they don't depend on each other (read all the files you need, run several searches, make edits to different places), and keep steps in hand to run the checks and fix failures before you answer.` : ""}
 - Think briefly between tool calls: decide the next step and take it. Save longer reasoning for when something fails or the design is unclear.
 - The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.

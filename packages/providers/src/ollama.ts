@@ -29,6 +29,8 @@ interface OllamaChatChunk {
   /** Nanoseconds. */
   eval_duration?: number;
   /** Nanoseconds. */
+  prompt_eval_duration?: number;
+  /** Nanoseconds. */
   load_duration?: number;
 }
 
@@ -83,6 +85,8 @@ export class OllamaProvider implements Provider {
           tokensPerSecond:
             chunk.eval_count && chunk.eval_duration ? chunk.eval_count / (chunk.eval_duration / 1e9) : undefined,
           loadMs: chunk.load_duration !== undefined ? chunk.load_duration / 1e6 : undefined,
+          prefillMs: chunk.prompt_eval_duration !== undefined ? chunk.prompt_eval_duration / 1e6 : undefined,
+          decodeMs: chunk.eval_duration !== undefined ? chunk.eval_duration / 1e6 : undefined,
         });
         return;
       }

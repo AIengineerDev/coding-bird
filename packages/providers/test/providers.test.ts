@@ -177,12 +177,15 @@ describe("hasModel", () => {
       );
       expect(reply).toBe("Hi there.");
       expect(thinking).toBe("Plan the greeting.");
-      expect(usage).toMatchObject({ promptTokens: 7, outputTokens: 2, tokensPerSecond: 2 });
+      expect(usage).toMatchObject({ promptTokens: 7, outputTokens: 2, tokensPerSecond: 2, prefillMs: 200, decodeMs: 1000 });
       expect(thinker.requests[0]).toMatchObject({ body: { think: true, keep_alive: "30m" } });
 
       thinking = "";
       await collect(p.chat({ model: "thinker", messages: [], think: false, onThinking: (d) => (thinking += d) }));
       expect(thinking).toBe("");
+
+      await collect(p.chat({ model: "thinker", messages: [], think: "medium" }));
+      expect(thinker.requests.at(-1)).toMatchObject({ body: { think: "medium" } });
       expect(thinker.requests[1]).toMatchObject({ body: { think: false } });
       expect(thinker.requests[1]?.body).not.toHaveProperty("keep_alive");
     } finally {

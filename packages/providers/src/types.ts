@@ -61,9 +61,10 @@ export interface ChatRequest extends RequestOptions {
   contextTokens?: number;
   /**
    * Reasoning ("thinking") for models that support it. Leave undefined to use the model's default.
-   * Ollama only; OpenAI-compatible servers decide this themselves.
+   * A level ("low", "medium", "high") caps how long the model reasons, for models that offer levels
+   * (Nemotron 3.5 Super: true or "medium"). Ollama only; OpenAI-compatible servers decide this themselves.
    */
-  think?: boolean;
+  think?: ThinkSetting;
   /** How long Ollama keeps the model loaded after the request, e.g. "30m". Ollama only. */
   keepAlive?: string;
   /** Receives reasoning text, which arrives separately from the reply for thinking models. */
@@ -76,6 +77,9 @@ export interface ChatRequest extends RequestOptions {
   onToolCalls?: (calls: ToolCall[]) => void;
 }
 
+/** Ollama's `think`: on, off, or a reasoning level for models that offer levels. */
+export type ThinkSetting = boolean | "low" | "medium" | "high";
+
 export interface ChatUsage {
   promptTokens?: number;
   outputTokens?: number;
@@ -83,6 +87,10 @@ export interface ChatUsage {
   tokensPerSecond?: number;
   /** Time the backend spent loading the model, in milliseconds. */
   loadMs?: number;
+  /** Time the backend spent reading the prompt (prefill), in milliseconds. */
+  prefillMs?: number;
+  /** Time the backend spent generating (decode), in milliseconds. */
+  decodeMs?: number;
 }
 
 export interface FimRequest extends RequestOptions {

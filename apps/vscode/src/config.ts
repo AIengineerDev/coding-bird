@@ -1,4 +1,5 @@
-import { DEFAULT_BASE_URLS, type ProviderKind } from "@nct/providers";
+import { DEFAULT_BASE_URLS, type ChatRequest, type ProviderKind } from "@nct/providers";
+import type { ThinkingMode } from "./agent/agent.js";
 import { PERMISSIONS, type Permissions } from "./agent/approval.js";
 
 export const SECTION = "newcodingtool";
@@ -15,6 +16,11 @@ export interface Settings {
   chatThink: boolean;
   /** With chatThink: reason on every agent step instead of only where it pays off (first step, failures, wrap-up). */
   chatThinkEveryStep: boolean;
+  /**
+   * How much the agent reasons per step, with chatThink on: "full" on every step; "tiered" fully on key steps (first
+   * step, failures, wrap-up) and at Ollama's "medium" level on routine steps; "medium" on every step.
+   */
+  chatThinkLevel: ThinkLevel;
   /** How long Ollama keeps the chat model loaded between messages. */
   chatKeepAlive: string;
   /** Let the chat model read the open workspace with tools (files, search, git). */
@@ -34,6 +40,20 @@ export interface ConfigReader {
 
 const KINDS: ProviderKind[] = ["ollama", "llamacpp", "openai"];
 
+export const THINK_LEVELS = ["full", "tiered", "medium"] as const;
+export type ThinkLevel = (typeof THINK_LEVELS)[number];
+
+/** The agent's `think` request value and thinking mode for these settings. */
+export function agentThinking(s: Pick<Settings, "chatThink" | "chatThinkEveryStep" | "chatThinkLevel">): {
+  think: ChatRequest["think"];
+  mode: ThinkingMode;
+} {
+  if (!s.chatThink) return { think: false, mode: "always" };
+  if (!s.chatThinkEveryStep) return { think: true, mode: "adaptive" };
+  if (s.chatThinkLevel === "medium") return { think: "medium", mode: "always" };
+  return { think: true, mode: s.chatThinkLevel === "tiered" ? "tiered" : "always" };
+}
+
 /** Used when neither the user nor the hardware profile names a chat model. */
 export const FALLBACK_CHAT_MODEL = "gpt-oss:20b";
 
@@ -51,6 +71,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const userModel = (cfg.get<string>("chat.model") ?? "").trim();
   const think = cfg.get<boolean>("chat.think");
   const thinkEvery = cfg.get<boolean>("chat.thinkEveryStep");
+  const thinkLevel = cfg.get<string>("chat.thinkLevel");
   const agent = cfg.get<boolean>("chat.agent");
   const steps = cfg.get<number>("chat.maxSteps");
   const perms = cfg.get<string>("chat.permissions");
@@ -62,6 +83,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
     chatThinkEveryStep: typeof thinkEvery === "boolean" ? thinkEvery : true,
+    chatThinkLevel: (THINK_LEVELS as readonly string[]).includes(thinkLevel ?? "") ? (thinkLevel as ThinkLevel) : "full",
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 80,

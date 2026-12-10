@@ -4,7 +4,7 @@ import { runAgent, systemPrompt, topLevel, type ToolRunner } from "./agent/agent
 import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
 import { WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
-import { SECTION } from "./config.js";
+import { agentThinking, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
 
@@ -176,13 +176,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       post({ type: "start", model: s.chatModel, workspace: this.conversation.label });
 
       const messages: ChatMessage[] = [{ role: "system", content: this.conversation.system }, ...this.history];
+      const thinking = agentThinking(s);
       const result = await runAgent({
         provider: await this.session.getProvider(),
-        request: { model: s.chatModel, contextTokens: s.chatContextTokens, think: s.chatThink, keepAlive: s.chatKeepAlive },
+        request: { model: s.chatModel, contextTokens: s.chatContextTokens, think: thinking.think, keepAlive: s.chatKeepAlive },
         messages,
         tools: runner,
         maxSteps: s.chatMaxSteps,
-        thinking: s.chatThinkEveryStep ? "always" : "adaptive",
+        thinking: thinking.mode,
         signal: ac.signal,
         events: {
           onStep: (step) => post({ type: "step", step }),
@@ -213,7 +214,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       // Keep what the loop added (tool calls and results) so follow-up questions can build on it.
       this.history = messages.slice(1);
       log.info(
-        `Agent ${s.chatModel}: ${result.steps} step(s), ${result.toolCalls} tool call(s), ${result.usage.outputTokens} tokens out, thinking on ${result.usage.thinkingSteps} step(s), context ${result.usage.promptTokens ?? "?"} tokens, ${result.usage.promptTokensTotal} prompt tokens over all steps, ${result.usage.dedupedResults} repeated result(s) skipped, ${Math.round(performance.now() - started)} ms`,
+        `Agent ${s.chatModel}: ${result.steps} step(s), ${result.toolCalls} tool call(s), ${result.usage.outputTokens} tokens out, thinking on ${result.usage.thinkingSteps} step(s) (${result.usage.thinkingChars} chars), prefill ${Math.round(result.usage.prefillMs)} ms, decode ${Math.round(result.usage.decodeMs)} ms, context ${result.usage.promptTokens ?? "?"} tokens, ${result.usage.promptTokensTotal} prompt tokens over all steps, ${result.usage.dedupedResults} repeated result(s) skipped, ${Math.round(performance.now() - started)} ms`,
       );
       const stats: TurnStats = {
         firstTokenMs,

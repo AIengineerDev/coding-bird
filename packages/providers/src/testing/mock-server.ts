@@ -85,7 +85,7 @@ export async function startMockServer(opts: MockServerOptions = {}): Promise<Moc
           res.write(`${JSON.stringify({ message: { role: "assistant", content: w }, done: false })}\n`);
         }
         res.end(
-          `${JSON.stringify({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: 7, eval_count: words.length, eval_duration: 1e9 })}\n`,
+          `${JSON.stringify({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: 7, eval_count: words.length, eval_duration: 1e9, prompt_eval_duration: 2e8 })}\n`,
         );
         return;
       }

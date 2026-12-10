@@ -96,6 +96,17 @@
           "default": true,
           "description": "With chat.think on, let the agent reason before every tool step (the default). Off: it reasons only on the first step, after a failed tool call and when wrapping up, which saves tokens on routine work but made Nemotron lose its way on multi-file tasks in our benchmark."
         },
+        "newcodingtool.chat.thinkLevel": {
+          "type": "string",
+          "enum": ["full", "tiered", "medium"],
+          "enumDescriptions": [
+            "Full reasoning on every step.",
+            "Full reasoning on the first step, after a failure and when wrapping up; Ollama's \"medium\" level on routine steps.",
+            "Ollama's \"medium\" reasoning level on every step: fastest, least reasoning."
+          ],
+          "default": "full",
+          "description": "How much the agent reasons per step, with chat.think and chat.thinkEveryStep on. Reasoning is most of what the model generates, so lower levels finish tasks faster. Levels need a model that offers them (Nemotron 3.5 Super does)."
+        },
         "newcodingtool.chat.keepAlive": {
           "type": "string",
           "default": "30m",
