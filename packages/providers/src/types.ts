@@ -44,7 +44,10 @@ export interface ToolCall {
 export interface RequestOptions {
   /** Cancels the request, e.g. on a new keystroke or when the user closes the panel. */
   signal?: AbortSignal;
-  /** Overrides the provider's default timeout for this request, in milliseconds. */
+  /**
+   * Overrides the provider's default timeout for this request, in milliseconds. It is an idle timeout:
+   * it counts from the request, or from the last streamed chunk, so a long streamed reply is not cut off.
+   */
   timeoutMs?: number;
 }
 
@@ -123,7 +126,7 @@ export interface ProviderConfig {
   /** e.g. http://127.0.0.1:11434 for Ollama, http://127.0.0.1:8080 for llama.cpp, https://host/v1 for OpenAI-compatible. */
   baseUrl: string;
   apiKey?: string;
-  /** Default timeout per request in milliseconds. */
+  /** Default idle timeout per request in milliseconds (see RequestOptions.timeoutMs). */
   timeoutMs?: number;
   /** Injected for tests; defaults to globalThis.fetch. */
   fetch?: typeof fetch;

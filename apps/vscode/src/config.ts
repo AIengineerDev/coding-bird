@@ -1,5 +1,4 @@
 import { DEFAULT_BASE_URLS, type ProviderKind } from "@nct/providers";
-import type { ThinkPolicy } from "./agent/agent.js";
 import { PERMISSIONS, type Permissions } from "./agent/approval.js";
 
 export const SECTION = "newcodingtool";
@@ -14,8 +13,8 @@ export interface Settings {
   chatContextTokens: number;
   /** Ask thinking models to reason before answering (Ollama `think`). */
   chatThink: boolean;
-  /** With thinking on: think on every agent step, or only where it helps. */
-  chatThinkPolicy: ThinkPolicy;
+  /** With chatThink: reason on every agent step instead of only where it pays off (first step, failures, wrap-up). */
+  chatThinkEveryStep: boolean;
   /** How long Ollama keeps the chat model loaded between messages. */
   chatKeepAlive: string;
   /** Let the chat model read the open workspace with tools (files, search, git). */
@@ -38,9 +37,6 @@ const KINDS: ProviderKind[] = ["ollama", "llamacpp", "openai"];
 /** Used when neither the user nor the hardware profile names a chat model. */
 export const FALLBACK_CHAT_MODEL = "gpt-oss:20b";
 
-/** Everyday tasks take 16 to 31 steps with Nemotron; harder ones ran out at 40. */
-export const DEFAULT_MAX_STEPS = 80;
-
 export interface SettingDefaults {
   /** The hardware profile's chat model, as the backend names it, used when chat.model is empty. */
   chatModel?: string;
@@ -54,9 +50,9 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const ctx = cfg.get<number>("chat.contextTokens");
   const userModel = (cfg.get<string>("chat.model") ?? "").trim();
   const think = cfg.get<boolean>("chat.think");
+  const thinkEvery = cfg.get<boolean>("chat.thinkEveryStep");
   const agent = cfg.get<boolean>("chat.agent");
   const steps = cfg.get<number>("chat.maxSteps");
-  const thinkPolicy = cfg.get<string>("chat.thinkPolicy");
   const perms = cfg.get<string>("chat.permissions");
   return {
     provider,
@@ -65,10 +61,10 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatModelFromProfile: !userModel && !!defaults.chatModel,
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
-    chatThinkPolicy: thinkPolicy === "auto" ? "auto" : "always",
+    chatThinkEveryStep: typeof thinkEvery === "boolean" ? thinkEvery : true,
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
-    chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : DEFAULT_MAX_STEPS,
+    chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 80,
     chatPermissions: (PERMISSIONS as string[]).includes(perms ?? "") ? (perms as Permissions) : "ask",
     autocompleteModel: (cfg.get<string>("autocomplete.model") ?? "").trim(),
     timeoutMs: Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 120) * 1000,

@@ -35,8 +35,10 @@ export async function request(
   onStatus?: (status: number, text: string) => ProviderError | undefined,
 ): Promise<Response> {
   const timeoutMs = opts.timeoutMs ?? ctx.timeoutMs;
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  // An idle timeout: it restarts whenever the streamed body delivers a chunk, so a long reply that keeps
+  // arriving is never cut off, while a backend that goes quiet still fails after `timeoutMs`.
+  const idle = new IdleTimer(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, idle.signal]) : idle.signal;
   const headers: Record<string, string> = { accept: "application/json, text/event-stream, application/x-ndjson" };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (ctx.apiKey) headers["authorization"] = `Bearer ${ctx.apiKey}`;
@@ -51,11 +53,13 @@ export async function request(
       signal,
     });
   } catch (err) {
+    idle.clear();
     throw toAbortOrNetworkError(err, ctx, url, timeoutMs, opts.signal);
   }
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
+    idle.clear();
     const mapped = onStatus?.(res.status, text);
     if (mapped) throw mapped;
     if (res.status === 401 || res.status === 403) {
@@ -63,8 +67,32 @@ export async function request(
     }
     throw new ProviderError("http_error", `${ctx.label} returned HTTP ${res.status}: ${truncate(text)}`, res.status);
   }
+  idleTimers.set(res, idle);
   return res;
 }
+
+/** Aborts its signal after `ms` without a `reset()`. */
+class IdleTimer {
+  private readonly controller = new AbortController();
+  private handle: ReturnType<typeof setTimeout> | undefined;
+  readonly signal = this.controller.signal;
+
+  constructor(private readonly ms: number) {
+    this.reset();
+  }
+
+  reset(): void {
+    clearTimeout(this.handle);
+    this.handle = setTimeout(() => this.controller.abort(new DOMException(`No data for ${this.ms} ms.`, "TimeoutError")), this.ms);
+  }
+
+  clear(): void {
+    clearTimeout(this.handle);
+  }
+}
+
+/** The idle timer of each response `request` returned, so body readers can restart and stop it. */
+const idleTimers = new WeakMap<Response, IdleTimer>();
 
 export async function requestJson<T>(
   ctx: HttpContext,
@@ -90,6 +118,8 @@ async function readText(res: Response, ctx: HttpContext, opts?: RequestOptions):
     return await res.text();
   } catch (err) {
     throw toAbortOrNetworkError(err, ctx, res.url, opts?.timeoutMs ?? ctx.timeoutMs, opts?.signal);
+  } finally {
+    idleTimers.get(res)?.clear();
   }
 }
 
@@ -99,6 +129,7 @@ export async function* lines(res: Response, ctx: HttpContext, opts?: RequestOpti
   const decoder = new TextDecoder();
   let buffer = "";
   const reader = res.body.getReader();
+  const idle = idleTimers.get(res);
   try {
     for (;;) {
       let chunk: Awaited<ReturnType<typeof reader.read>>;
@@ -108,6 +139,7 @@ export async function* lines(res: Response, ctx: HttpContext, opts?: RequestOpti
         throw toAbortOrNetworkError(err, ctx, res.url, opts?.timeoutMs ?? ctx.timeoutMs, opts?.signal);
       }
       if (chunk.done) break;
+      idle?.reset();
       buffer += decoder.decode(chunk.value, { stream: true });
       let nl: number;
       while ((nl = buffer.indexOf("\n")) >= 0) {
@@ -119,6 +151,7 @@ export async function* lines(res: Response, ctx: HttpContext, opts?: RequestOpti
     buffer += decoder.decode();
     if (buffer.length > 0) yield buffer.replace(/\r$/, "");
   } finally {
+    idle?.clear();
     // Stops the download when the consumer breaks out early (e.g. user cancelled).
     await reader.cancel().catch(() => undefined);
   }
@@ -166,7 +199,7 @@ function toAbortOrNetworkError(
   if (userSignal?.aborted) return new ProviderError("aborted", "Request cancelled.", undefined, { cause: err });
   const name = (err as { name?: string } | undefined)?.name;
   if (name === "TimeoutError" || name === "AbortError") {
-    return new ProviderError("timeout", `${ctx.label} did not answer within ${Math.round(timeoutMs / 1000)} s.`, undefined, {
+    return new ProviderError("timeout", `${ctx.label} sent nothing for ${Math.round(timeoutMs / 1000)} s.`, undefined, {
       cause: err,
     });
   }

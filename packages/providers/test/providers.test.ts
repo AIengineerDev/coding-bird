@@ -131,6 +131,17 @@ describe("errors", () => {
       await slow.close();
     }
   });
+
+  it.each<ProviderKind>(["ollama", "openai"])("%s: the timeout counts from the last chunk, not from the start", async (kind) => {
+    // Six chunks 150 ms apart take about 900 ms in all, three times the 300 ms timeout.
+    const steady = await startMockServer({ chatReply: "one two three four five six", chunkDelayMs: 150 });
+    try {
+      const p = createProvider({ kind, baseUrl: kind === "openai" ? `${steady.url}/v1` : steady.url });
+      expect(await collect(p.chat({ model: "test-model", messages: [], timeoutMs: 300 }))).toBe("one two three four five six");
+    } finally {
+      await steady.close();
+    }
+  });
 });
 
 describe("hasModel", () => {

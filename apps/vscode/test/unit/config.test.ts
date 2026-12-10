@@ -12,7 +12,7 @@ describe("readSettings", () => {
       chatModelFromProfile: false,
       chatContextTokens: 32768,
       chatThink: true,
-      chatThinkPolicy: "always",
+      chatThinkEveryStep: true,
       chatKeepAlive: "30m",
       chatAgent: true,
       chatMaxSteps: 80,

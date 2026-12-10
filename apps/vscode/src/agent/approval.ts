@@ -47,18 +47,47 @@ export function isRiskyCommand(command: string): boolean {
   return RISKY.some((re) => re.test(command));
 }
 
-/** True when the call must wait for the user. `allowed` holds the kinds the user allowed for this chat. */
+/**
+ * True when `command` is risky, not counting plain `rm` / `rm -f` of files the agent itself created in
+ * this chat (`created`: workspace-relative paths), so cleaning up its own scratch files needs no OK.
+ * The command is judged per `&&`, `||` or `;` segment; a risk that only shows across segments still counts.
+ */
+export function isRiskyInChat(command: string, created: ReadonlySet<string> = new Set()): boolean {
+  if (!isRiskyCommand(command)) return false;
+  if (created.size === 0) return true;
+  const segments = command.split(/&&|\|\||;/);
+  const risky = segments.filter((seg) => isRiskyCommand(seg));
+  if (risky.length === 0) return true;
+  return risky.some((seg) => !isScratchCleanup(seg, created));
+}
+
+/** `rm [-f] path...` where every path is one the agent created in this chat. */
+export function isScratchCleanup(segment: string, created: ReadonlySet<string>): boolean {
+  const m = /^\s*rm\s+(?:-f\s+)?((?:[\w.@+-][\w./@+-]*\s*)+)$/.exec(segment);
+  if (!m) return false;
+  const paths = m[1]!.trim().split(/\s+/);
+  return paths.every((p) => {
+    const rel = p.replace(/^(\.\/)+/, "");
+    return !rel.split("/").includes("..") && created.has(rel);
+  });
+}
+
+/**
+ * True when the call must wait for the user. `allowed` holds the kinds the user allowed for this chat;
+ * `created` the files the agent created in it (see isRiskyInChat).
+ */
 export function needsApproval(
   tool: string,
   args: Record<string, unknown>,
   mode: Permissions,
   allowed: ReadonlySet<ApprovalKind>,
+  created?: ReadonlySet<string>,
 ): boolean {
   const kind = approvalKind(tool);
   if (!kind) return false;
   if (kind === "edit") return mode === "ask" && !allowed.has("edit");
   const command = typeof args.command === "string" ? args.command : "";
-  if (isRiskyCommand(command)) return true;
+  if (isRiskyInChat(command, created)) return true;
   return mode !== "auto" && !allowed.has("command");
 }
 

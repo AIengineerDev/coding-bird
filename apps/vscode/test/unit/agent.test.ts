@@ -2,13 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createProvider, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
+import { createProvider, ProviderError, type ChatMessage, type ChatRequest, type Provider } from "@nct/providers";
 import { startMockServer } from "@nct/providers/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compact, runAgent, systemPrompt, topLevel } from "../../src/agent/agent.js";
+import { compact, isMalformedToolCall, looksCutOff, runAgent, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
-import { editPreview, isRiskyCommand, needsApproval } from "../../src/agent/approval.js";
-import { checkRef, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
+import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
+import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
 import { readFileSync, existsSync } from "node:fs";
 
 let root: string;
@@ -261,61 +261,143 @@ describe("agent loop", () => {
     }
   });
 
-  /** A provider that calls `read_file` on the given path for `calls` steps, then answers. */
-  function scripted(calls: number, path = "src/app/page.tsx"): { provider: Provider; requests: ChatRequest[] } {
-    const requests: ChatRequest[] = [];
+  it("tells the model to wrap up at three quarters of the budget and reports hitting the limit", async () => {
+    // A model that calls a tool whenever it may: it only stops when the loop takes the tools away.
+    const seen: ChatRequest[] = [];
+    const busy = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        seen.push({ ...req, messages: [...req.messages] });
+        if (req.tools) req.onToolCalls?.([{ id: `c${seen.length}`, name: "git_status", arguments: {}, rawArguments: "{}" }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: busy, request: { model: "m" }, messages, tools: tools(), maxSteps: 8 });
+    expect(result.hitStepLimit).toBe(true);
+    expect(result.text).toBe("Done.");
+    expect(result.steps).toBe(9);
+    expect(wrapUpStep(8)).toBe(7);
+    const notes = messages.filter((m) => m.role === "user").map((m) => m.content);
+    expect(notes).toHaveLength(3);
+    expect(notes[1]).toMatch(/used 6 of 8 tool steps.*2 are left.*run the project's checks/s);
+    expect(notes[2]).toMatch(/used 8 tool steps/);
+    // The wrap-up note goes in before the 7th request, once.
+    expect(seen.at(5)!.messages.some((m) => m.content.includes("Wrap up"))).toBe(false);
+    expect(seen.at(6)!.messages.at(-1)!.content).toContain("Wrap up");
+  });
+
+  it("thinks only where it pays off in adaptive mode", async () => {
+    const thinkFlags: (boolean | undefined)[] = [];
+    let n = 0;
+    const busy = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        n++;
+        thinkFlags.push(req.think);
+        req.onThinking?.("plan");
+        // Step 2 reads a file that does not exist, so its tool result fails.
+        const call = n === 2 ? { name: "read_file", arguments: { path: "missing.ts" } } : { name: "git_status", arguments: {} };
+        if (req.tools) req.onToolCalls?.([{ id: `c${n}`, ...call, rawArguments: JSON.stringify(call.arguments) }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: busy, request: { model: "m", think: true }, messages, tools: tools(), maxSteps: 8, thinking: "adaptive" });
+    // First step, after the failure (3), wrap-up (7), and the forced answer (9).
+    expect(thinkFlags).toEqual([true, false, true, false, false, false, true, false, true]);
+    expect(result.usage.thinkingSteps).toBe(4);
+    // History stays append-only so the backend can reuse its cached prefix: no earlier message is changed.
+    expect(messages.filter((m) => m.thinking).length).toBe(9);
+
+    thinkFlags.length = 0;
+    n = 0;
+    await runAgent({ provider: busy, request: { model: "m", think: false }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 2, thinking: "adaptive" });
+    expect(thinkFlags.every((t) => t === false)).toBe(true);
+  });
+
+  it("asks the model to resend a tool call the backend could not parse", async () => {
+    let n = 0;
+    const flaky = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat(req: ChatRequest) {
+        n++;
+        if (n === 1) throw new ProviderError("http_error", "Ollama: XML syntax error on line 3: element <function> closed by </parameter>");
+        if (n === 2) {
+          // The backend dropped the call and kept only the announcement.
+          yield "All checks pass. Let me review the final diff:\n";
+          return;
+        }
+        if (n === 3) req.onToolCalls?.([{ id: "c3", name: "git_status", arguments: {}, rawArguments: "{}" }]);
+        else yield "Done.";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+    const result = await runAgent({ provider: flaky, request: { model: "m" }, messages, tools: tools(), maxSteps: 10 });
+    expect(result.text).toBe("Done.");
+    expect(result.toolCalls).toBe(1);
+    expect(messages.filter((m) => m.role === "user" && m.content.includes("did not come through"))).toHaveLength(2);
+  });
+
+  it("gives up after a few malformed tool calls and leaves other errors alone", async () => {
+    const broken = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat() {
+        throw new ProviderError("http_error", "Ollama: XML syntax error on line 1");
+      },
+    } as unknown as Provider;
+    await expect(runAgent({ provider: broken, request: { model: "m" }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 10 })).rejects.toThrow(/XML syntax/);
+    expect(isMalformedToolCall(new ProviderError("http_error", "Ollama: XML syntax error on line 3"))).toBe(true);
+    expect(isMalformedToolCall(new ProviderError("http_error", "Ollama: model failed to load"))).toBe(false);
+    expect(isMalformedToolCall(new ProviderError("timeout", "Ollama sent nothing for 120 s."))).toBe(false);
+    expect(looksCutOff("Let me check the tests:\n")).toBe(true);
+    expect(looksCutOff("Fixed the retry loop and checked it with pnpm test.")).toBe(false);
+  });
+
+  it("does not report the limit when the model answers in time", async () => {
+    const quick = {
+      kind: "ollama",
+      baseUrl: "http://mock",
+      async *chat() {
+        yield "Answer.";
+      },
+    } as unknown as Provider;
+    const result = await runAgent({ provider: quick, request: { model: "m" }, messages: [{ role: "user", content: "q" }], tools: tools(), maxSteps: 4 });
+    expect(result).toMatchObject({ hitStepLimit: false, steps: 1, text: "Answer." });
+    expect(wrapUpStep(4)).toBeUndefined();
+  });
+
+  it("states the step budget in the system prompt", () => {
+    const base = { workspaceName: "w", root, otherFolders: [], git: undefined, topLevel: [], fileCount: 0, standards: { instructions: [], nested: [], configs: [], scripts: {}, packageManager: undefined }, toolsEnabled: true, canWrite: true, date: "2026-12-07" };
+    expect(systemPrompt({ ...base, maxSteps: 60 })).toContain("You have 60 tool steps per message");
+    expect(systemPrompt(base)).not.toContain("tool steps per message");
+  });
+
+  it("points at an identical earlier result instead of repeating it", async () => {
+    write("src/big.ts", Array.from({ length: 40 }, (_, i) => `export const value${i} = ${i};`).join("\n"));
+    let n = 0;
     const provider = {
       kind: "ollama",
       baseUrl: "http://fake",
       async *chat(req: ChatRequest) {
-        requests.push({ ...req, messages: req.messages.map((m) => ({ ...m })) });
-        if (req.think) req.onThinking?.("hmm");
-        if (requests.length <= calls && req.tools) {
-          req.onToolCalls?.([{ id: `c${requests.length}`, name: "read_file", arguments: { path }, rawArguments: "" }]);
+        n++;
+        if (n <= 2 && req.tools) {
+          req.onToolCalls?.([{ id: `c${n}`, name: "read_file", arguments: { path: "src/big.ts" }, rawArguments: "" }]);
           return;
         }
         yield "done";
       },
     } as unknown as Provider;
-    return { provider, requests };
-  }
-
-  it("points at an identical earlier result instead of repeating it", async () => {
-    write("src/big.ts", Array.from({ length: 40 }, (_, i) => `export const value${i} = ${i};`).join("\n"));
-    const { provider } = scripted(2, "src/big.ts");
     const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
     const result = await runAgent({ provider, request: { model: "m" }, messages, tools: tools(), maxSteps: 10 });
     const results = messages.filter((m) => m.role === "tool");
     expect(results[0]!.content).toContain("value39");
     expect(results[1]!.content).toMatch(/^\[Same output as your earlier read_file call/);
     expect(result.usage.dedupedResults).toBe(1);
-  });
-
-  it("warns the model when three quarters of the steps are used", async () => {
-    const { provider, requests } = scripted(8);
-    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
-    await runAgent({ provider, request: { model: "m" }, messages, tools: tools(), maxSteps: 8 });
-    const warned = messages.filter((m) => m.role === "tool" && m.content.includes("steps left"));
-    expect(warned).toHaveLength(1);
-    expect(warned[0]!.content).toContain("Step 6 of 8: 2 steps left");
-    expect(requests).toHaveLength(9);
-  });
-
-  it("thinks only where it helps with the auto policy", async () => {
-    const { provider, requests } = scripted(3, "missing.ts");
-    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
-    const result = await runAgent({ provider, request: { model: "m", think: true }, messages, tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
-    // Step 1 thinks; reading a missing file fails, so every later step thinks too.
-    expect(requests.map((r) => r.think)).toEqual([true, true, true, true]);
-    expect(result.usage.thinkingChars).toBe(12);
-
-    const ok = scripted(3);
-    await runAgent({ provider: ok.provider, request: { model: "m", think: true }, messages: [{ role: "system", content: "s" }, { role: "user", content: "q" }], tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
-    expect(ok.requests.map((r) => r.think)).toEqual([true, false, false, false]);
-
-    const off = scripted(1);
-    await runAgent({ provider: off.provider, request: { model: "m", think: false }, messages: [{ role: "system", content: "s" }, { role: "user", content: "q" }], tools: tools(), maxSteps: 20, thinkPolicy: "auto" });
-    expect(off.requests.map((r) => r.think)).toEqual([false, false]);
   });
 
   it("elides old tool results when the context fills up", () => {
@@ -387,6 +469,16 @@ describe("changes", () => {
     expect(bad.text).toContain("oops");
   });
 
+  it("trims command output to its head and tail without config noise", async () => {
+    const t = new WorkspaceTools({ root, write: true });
+    const out = await t.run("run_command", { command: "for i in $(seq 1 3000); do echo line $i; done" });
+    expect(out.text.length).toBeLessThan(8_500);
+    expect(out.text).toContain("line 1\n");
+    expect(out.text).toContain("line 3000");
+    expect(out.text).toMatch(/characters cut/);
+    expect(dropNoise('npm warn Unknown project config "auto-install-peers". This will stop working.\nok\n\n\n\nend')).toBe("ok\n\nend");
+  });
+
   it("kills a command on timeout and on stop", async () => {
     const t = writer();
     const slow = await t.run("run_command", { command: "sleep 30", timeout_seconds: 1 });
@@ -422,6 +514,35 @@ describe("approval", () => {
     }
     for (const c of ["npm run lint && npm run type-check", "npx vitest run", "git status", "git diff main", "ls > /dev/null", "rm dist/a.js"]) {
       expect(isRiskyCommand(c), c).toBe(false);
+    }
+  });
+
+  it("lets the agent remove files it created in this chat without asking", () => {
+    const created = new Set(["tmp/block.ts", "scratch.txt"]);
+    expect(isScratchCleanup("rm -f tmp/block.ts", created)).toBe(true);
+    expect(isScratchCleanup("rm ./scratch.txt tmp/block.ts", created)).toBe(true);
+    expect(isScratchCleanup("rm -f src/index.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f /tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f tmp/../tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -rf tmp/block.ts", created)).toBe(false);
+    expect(isScratchCleanup("rm -f tmp/*.ts", created)).toBe(false);
+    expect(isRiskyInChat("rm -f tmp/block.ts && git status", created)).toBe(false);
+    expect(isRiskyInChat("rm -f tmp/block.ts && git push", created)).toBe(true);
+    expect(isRiskyInChat("rm -f tmp/block.ts; rm -f src/a.ts", created)).toBe(true);
+    expect(isRiskyInChat("rm -f tmp/block.ts")).toBe(true);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none, created)).toBe(false);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none)).toBe(true);
+  });
+
+  it("tracks the files write_file creates, not the ones it replaces", async () => {
+    const t = new WorkspaceTools({ root, write: true });
+    const page = readFileSync(join(root, "src/app/page.tsx"), "utf8");
+    try {
+      expect((await t.run("write_file", { path: "tmp/new-scratch.ts", content: "x" })).ok).toBe(true);
+      expect((await t.run("write_file", { path: "src/app/page.tsx", content: page })).ok).toBe(true);
+      expect([...t.created]).toEqual(["tmp/new-scratch.ts"]);
+    } finally {
+      rmSync(join(root, "tmp"), { recursive: true, force: true });
     }
   });
 

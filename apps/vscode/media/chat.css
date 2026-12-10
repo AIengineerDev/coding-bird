@@ -270,6 +270,17 @@ pre.tool-out {
   color: var(--vscode-editorWarning-foreground);
   margin: 4px 0;
 }
+.step-limit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 10px;
+  font-size: 0.9em;
+  color: var(--vscode-editorWarning-foreground);
+}
+.step-limit button {
+  flex: none;
+}
 
 /* ---------- approvals ---------- */
 #perm {

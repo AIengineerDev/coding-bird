@@ -89,8 +89,6 @@ const MAX_FILE_BYTES = 2_000_000;
 const MAX_READ_LINES = 600;
 const MAX_LIST = 400;
 const MAX_MATCHES = 150;
-/** Command output kept for the model. Test and lint runs put the failures and the summary at the end. */
-const MAX_COMMAND_CHARS = 12_000;
 
 export const TOOL_SPECS: ToolSpec[] = [
   {
@@ -182,12 +180,12 @@ export const WRITE_TOOL_SPECS: ToolSpec[] = [
   {
     name: "edit_file",
     description:
-      "Replace old_text with new_text in a file. old_text must match the file exactly (indentation included, without the line numbers read_file adds) and occur exactly once; include a few surrounding lines to make it unique. Read the file first.",
+      "Replace old_text with new_text in a file. old_text must match the file exactly (indentation included, without the line numbers read_file adds) and occur exactly once. Keep both short: old_text is the smallest snippet that is unique, usually 1 to 5 lines, and new_text only what replaces it; don't repeat unchanged lines around the change. Make separate edits for separate places. Read the file first.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "File path relative to the workspace root." },
-        old_text: { type: "string", description: "Exact text to replace." },
+        old_text: { type: "string", description: "Exact text to replace: the fewest lines that make it unique." },
         new_text: { type: "string", description: "Replacement text." },
       },
       required: ["path", "old_text", "new_text"],
@@ -245,6 +243,8 @@ export class WorkspaceTools {
   private readonly shell: string;
   readonly specs: ToolSpec[];
   readonly canWrite: boolean;
+  /** Files write_file created (they did not exist before), workspace-relative with "/" separators. */
+  readonly created = new Set<string>();
 
   constructor(opts: WorkspaceToolsOptions) {
     this.root = resolve(opts.root);
@@ -478,6 +478,7 @@ export class WorkspaceTools {
   private async writeFile(path: string, content: string): Promise<ToolOutput> {
     const plan = await this.planWrite(path);
     await this.access.write(plan.abs, content);
+    if (plan.before === undefined) this.created.add(plan.rel);
     this.fileCache = undefined;
     const lines = content.split("\n").length;
     return {
@@ -539,7 +540,7 @@ export class WorkspaceTools {
         this.fileCache = undefined;
         const secs = ((Date.now() - started) / 1000).toFixed(1);
         const status = error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
-        const body = headTail(stripAnsi(out).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
+        const body = headTail(dropNoise(stripAnsi(out)).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
         done({
           ok: !error && !killedBy && code === 0,
           text: `$ ${command}\n${status} (${secs} s)\n${body || "(no output)"}`,
@@ -785,6 +786,21 @@ function stripAnsi(s: string): string {
 }
 
 /** Keeps the start and the end of long output: commands put the summary and the errors there. */
+/**
+ * Most characters of command output handed to the model. Build, lint and test logs put what matters at
+ * the end (the failures and the summary) and repeat themselves in between, so the head and tail suffice.
+ */
+const MAX_COMMAND_CHARS = 8_000;
+
+/** Lines that are noise in every run (package-manager config warnings) and runs of blank lines. */
+export function dropNoise(s: string): string {
+  return s
+    .split("\n")
+    .filter((l) => !/^npm (warn|WARN) (Unknown (env|project|user) config|config )/.test(l))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 function headTail(s: string, max: number): string {
   if (s.length <= max) return s;
   const head = Math.floor(max * 0.3);

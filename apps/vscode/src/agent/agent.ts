@@ -39,20 +39,23 @@ export interface AgentOptions {
   tools: ToolRunner | undefined;
   maxSteps: number;
   /**
-   * When thinking is on: "always" thinks on every step; "auto" thinks on the first step, after a tool
-   * failed, and when the step budget is nearly used up, and skips it on routine steps.
+   * When `request.think` allows thinking: "always" thinks on every step; "adaptive" thinks on the first
+   * step, after a failed tool call, at the wrap-up note and at the limit, and answers directly otherwise.
+   * Default "always".
    */
-  thinkPolicy?: ThinkPolicy;
+  thinking?: ThinkingMode;
   signal?: AbortSignal;
   events?: AgentEvents;
 }
 
-export type ThinkPolicy = "always" | "auto";
+export type ThinkingMode = "always" | "adaptive";
 
 export interface AgentResult {
   /** The final answer's text. */
   text: string;
   steps: number;
+  /** The loop used all `maxSteps` and made the model answer: the work may be unfinished. */
+  hitStepLimit: boolean;
   toolCalls: number;
   usage: AgentUsage;
 }
@@ -60,17 +63,25 @@ export interface AgentResult {
 export interface AgentUsage {
   /** Prompt size of the last model call: how full the context is. */
   promptTokens?: number;
-  /** Tokens generated over all steps. */
+  /** Tokens generated over all steps, reasoning included. */
   outputTokens: number;
+  /** Prompt tokens over all steps as the backend reports them; Ollama counts the cached prefix too. */
+  promptTokensTotal: number;
+  /** Steps the model was allowed to think on. */
+  thinkingSteps: number;
+  /** Tool results replaced by a pointer because an identical result was already in the context. */
+  dedupedResults: number;
   /** Average decode speed over all steps. */
   tokensPerSecond?: number;
   loadMs?: number;
-  /** Characters of reasoning over all steps. */
-  thinkingChars: number;
-  /** Prompt tokens over all steps (each step's prompt counted once). */
-  promptTokensTotal: number;
-  /** Tool results replaced by a pointer because an identical result was already in the context. */
-  dedupedResults: number;
+}
+
+/** Share of the step budget after which the model is told to verify and wrap up. */
+export const WRAP_UP_AT = 0.75;
+
+/** The step at which the wrap-up note goes in, or undefined when the budget is too small for one. */
+export function wrapUpStep(maxSteps: number): number | undefined {
+  return maxSteps >= 8 ? Math.floor(maxSteps * WRAP_UP_AT) + 1 : undefined;
 }
 
 /** Characters per token for budgeting; code and JSON pack fewer characters into a token than prose. */
@@ -79,36 +90,53 @@ const CHARS_PER_TOKEN = 3.2;
 export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   const { provider, messages, events = {}, signal } = opts;
   let tools = opts.tools;
-  const usage: AgentUsage = { outputTokens: 0, thinkingChars: 0, promptTokensTotal: 0, dedupedResults: 0 };
-  const thinkPolicy = opts.thinkPolicy ?? "always";
-  const warnAt = opts.maxSteps >= 8 ? Math.floor(opts.maxSteps * 0.75) : 0;
+  const usage: AgentUsage = { outputTokens: 0, promptTokensTotal: 0, thinkingSteps: 0, dedupedResults: 0 };
+  const mode: ThinkingMode = opts.thinking ?? "always";
   let lastFailed = false;
+  // Retries left for a tool call the backend could not parse; a few per message is enough to get past a slip.
+  let resends = MAX_RESENDS;
   let decodeSeconds = 0;
   let toolCalls = 0;
   let step = 0;
   let finalText = "";
+  let hitStepLimit = false;
+  const wrapUp = wrapUpStep(opts.maxSteps);
 
   for (;;) {
     step++;
     const lastStep = step > opts.maxSteps;
+    if (tools && step === wrapUp) {
+      const used = step - 1;
+      messages.push({
+        role: "user",
+        content: `You have used ${used} of ${opts.maxSteps} tool steps for this message; ${opts.maxSteps - used} are left. Wrap up: if you changed files, run the project's checks (lint, type-check, tests) now, fix what fails, and answer before the steps run out.`,
+      });
+    }
     if (lastStep) {
+      hitStepLimit = true;
       messages.push({
         role: "user",
         content: `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
       });
     }
+    // History is append-only between compactions: Ollama reuses the cached prefix of the previous request,
+    // and changing an earlier message (even dropping its reasoning) makes it process everything after it again.
     compact(messages, opts.request.contextTokens);
     events.onStep?.(step);
+
+    // Thinking costs most of the generated tokens. In adaptive mode the model reasons where it pays off:
+    // planning the first move, recovering from a failure, wrapping up. Routine next steps go without.
+    const mayThink = opts.request.think !== false;
+    const think = !mayThink ? opts.request.think : mode === "always" || step === 1 || lastFailed || step === wrapUp || lastStep ? opts.request.think : false;
+    if (mayThink && think !== false) usage.thinkingSteps++;
 
     let text = "";
     let thinking = "";
     let calls: ToolCall[] = [];
     let stepUsage: ChatUsage | undefined;
-    const think =
-      opts.request.think && thinkPolicy === "auto" ? step === 1 || lastFailed || lastStep || (warnAt > 0 && step >= warnAt) : opts.request.think;
     const req: ChatRequest = {
       ...opts.request,
-      ...(opts.request.think !== undefined ? { think } : {}),
+      think,
       messages,
       signal,
       tools: tools && !lastStep ? tools.specs : undefined,
@@ -132,18 +160,25 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         step--;
         continue;
       }
+      if (err instanceof ProviderError && tools && resends > 0 && isMalformedToolCall(err)) {
+        // The model's tool call was garbled (Nemotron and Qwen write XML that Ollama parses). Tell the model and let it
+        // send the call again instead of ending the message. The note is appended, so the cached prefix still matches.
+        resends--;
+        lastFailed = true;
+        messages.push({ role: "user", content: RESEND_NOTE });
+        continue;
+      }
       throw err;
     }
 
     if (stepUsage) {
       usage.promptTokens = stepUsage.promptTokens ?? usage.promptTokens;
-      usage.promptTokensTotal += stepUsage.promptTokens ?? 0;
       usage.outputTokens += stepUsage.outputTokens ?? 0;
+      usage.promptTokensTotal += stepUsage.promptTokens ?? 0;
       if (stepUsage.outputTokens && stepUsage.tokensPerSecond) decodeSeconds += stepUsage.outputTokens / stepUsage.tokensPerSecond;
       if (stepUsage.loadMs) usage.loadMs = (usage.loadMs ?? 0) + stepUsage.loadMs;
     }
 
-    usage.thinkingChars += thinking.length;
     messages.push({
       role: "assistant",
       content: text,
@@ -151,13 +186,21 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       ...(calls.length ? { toolCalls: calls } : {}),
     });
 
+    if (calls.length === 0 && tools && !lastStep && resends > 0 && looksCutOff(text)) {
+      // A reply that announces a step ("Let me review the diff:") and stops: the backend dropped a tool call it could
+      // not parse. Ask once for the call instead of taking the announcement as the answer.
+      resends--;
+      lastFailed = true;
+      messages.push({ role: "user", content: RESEND_NOTE });
+      continue;
+    }
+
     if (calls.length === 0 || !tools) {
       finalText = text;
       break;
     }
 
     lastFailed = false;
-    const firstResult = messages.length;
     for (const call of calls) {
       if (signal?.aborted) throw new ProviderError("aborted", "Request cancelled.");
       toolCalls++;
@@ -173,21 +216,19 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       if (!out.ok) lastFailed = true;
       let content = out.text;
       if (content.length > 400 && sameResultInContext(messages, call.name, content)) {
+        // Appended, not rewritten, so the cached prompt prefix holds.
         content = `[Same output as your earlier ${call.name} call above; nothing changed since. Use that result.]`;
         usage.dedupedResults++;
       }
       messages.push({ role: "tool", content, toolCallId: call.id, toolName: call.name });
     }
-    if (warnAt && step === warnAt && messages.length > firstResult) {
-      // Told only at the limit, the model used to stop mid-fix with failing checks.
-      const last = messages.at(-1)!;
-      last.content += `\n\n[Step ${step} of ${opts.maxSteps}: ${opts.maxSteps - step} steps left. Finish the change now, run the project's checks once, fix what fails, and answer.]`;
-    }
   }
 
   if (decodeSeconds > 0) usage.tokensPerSecond = usage.outputTokens / decodeSeconds;
-  return { text: finalText, steps: step, toolCalls, usage };
+  return { text: finalText, steps: step, hitStepLimit, toolCalls, usage };
 }
+
+const MAX_RESENDS = 3;
 
 /** True when an earlier, not yet elided result of the same tool has exactly this text. */
 function sameResultInContext(messages: ChatMessage[], toolName: string, text: string): boolean {
@@ -196,6 +237,19 @@ function sameResultInContext(messages: ChatMessage[], toolName: string, text: st
     if (m.role === "tool" && m.toolName === toolName && m.content === text) return true;
   }
   return false;
+}
+
+const RESEND_NOTE =
+  "Your last tool call did not come through: it was not well-formed. Send it again as one valid tool call. If you are done, answer instead.";
+
+/** A backend error caused by a tool call the model wrote badly, not by the backend itself. */
+export function isMalformedToolCall(err: ProviderError): boolean {
+  return err.code === "http_error" && /XML syntax error|tool call|parse.*(tool|function|argument)|invalid character/i.test(err.message);
+}
+
+/** The reply ends by announcing a step it never took, e.g. "Let me review the final diff:". */
+export function looksCutOff(text: string): boolean {
+  return /:\s*$/.test(text) && text.trim().length > 0;
 }
 
 /**
@@ -239,6 +293,8 @@ export interface PromptContext {
   toolsEnabled: boolean;
   /** The model has edit_file, write_file and run_command. */
   canWrite?: boolean;
+  /** Tool steps allowed per message. */
+  maxSteps?: number;
   date: string;
 }
 
@@ -251,18 +307,17 @@ export function systemPrompt(c: PromptContext): string {
 How to work:
 - Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
 - When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
-- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.
-- Each step is slow on a local model, so do more per step: call several tools at once when they don't depend on each other (for example, read all the files you need in one step), and read only the line ranges you need in long files.
+- Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Read several files in one step when you can, and keep steps in hand to run the checks and fix failures before you answer.` : ""}
+- Think briefly between tool calls: decide the next step and take it. Save longer reasoning for when something fails or the design is unclear.
 - The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
 - When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
 - Refer to code as path:line so the user can jump to it. When you finish a change, say in a few lines what you changed and how you checked it.
-- Be concise.`
+- Be terse in every message: short plain sentences, no filler, no restating what the tools already showed.`
       : `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
 
 How to work:
 - Explore before you answer. Use list_files and search to find the relevant code and read_file to read it. Read enough to be right, then stop calling tools and answer.
-- Call several tools at once when they don't depend on each other (for example, read all the files you need in one step).
 - For a review of the branch or of changes: call git_status and git_diff first, then read the surrounding code of changed files where the diff alone is not enough. Check the changes against the project instructions below. Report concrete problems (bugs, broken conventions, missing tests, risky changes) with file:line, most important first; skip praise and restating the diff.
 - Refer to code as path:line so the user can jump to it.
 - This conversation is read-only: you can't edit files or run commands. When a change is needed, show it as a code block or diff for the user to apply.

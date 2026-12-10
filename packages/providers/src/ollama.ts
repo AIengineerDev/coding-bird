@@ -12,7 +12,7 @@ import {
   type RequestOptions,
 } from "./types.js";
 
-/** Chat replies can be long and the first token waits for the model to load, so they get a longer budget. */
+/** The first token of a chat reply can wait for the model to load and a long prompt to be read, so chat gets a longer idle budget. */
 export const CHAT_TIMEOUT_MS = 600_000;
 
 interface OllamaToolCall {
