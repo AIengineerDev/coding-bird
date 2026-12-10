@@ -103,7 +103,7 @@
             "Full reasoning on every step.",
             "Ollama's \"medium\" reasoning level on every step: fewer tokens, faster tasks."
           ],
-          "default": "full",
+          "default": "medium",
           "description": "How much the agent reasons per step, with chat.think and chat.thinkEveryStep on. Reasoning is most of what the model generates, so lower levels finish tasks faster. The level stays the same for the whole task: changing it between steps makes Ollama re-read the whole conversation. Levels need a model that offers them (Nemotron 3.5 Super does)."
         },
         "newcodingtool.chat.keepAlive": {

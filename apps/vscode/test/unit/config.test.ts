@@ -13,7 +13,7 @@ describe("readSettings", () => {
       chatContextTokens: 32768,
       chatThink: true,
       chatThinkEveryStep: true,
-      chatThinkLevel: "full",
+      chatThinkLevel: "medium",
       chatKeepAlive: "30m",
       chatAgent: true,
       chatMaxSteps: 80,
@@ -30,8 +30,8 @@ describe("readSettings", () => {
     expect(t(true, true, "medium")).toEqual({ think: "medium", mode: "always" });
     expect(t(true, false, "medium")).toEqual({ think: true, mode: "adaptive" });
     expect(t(false, true, "medium")).toEqual({ think: false, mode: "always" });
-    expect(readSettings(reader({ "chat.thinkLevel": "medium" })).chatThinkLevel).toBe("medium");
-    expect(readSettings(reader({ "chat.thinkLevel": "bogus" })).chatThinkLevel).toBe("full");
+    expect(readSettings(reader({ "chat.thinkLevel": "full" })).chatThinkLevel).toBe("full");
+    expect(readSettings(reader({ "chat.thinkLevel": "bogus" })).chatThinkLevel).toBe("medium");
   });
 
   it("picks the default endpoint for the chosen provider", () => {

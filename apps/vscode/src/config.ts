@@ -79,7 +79,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
     chatThinkEveryStep: typeof thinkEvery === "boolean" ? thinkEvery : true,
-    chatThinkLevel: (THINK_LEVELS as readonly string[]).includes(thinkLevel ?? "") ? (thinkLevel as ThinkLevel) : "full",
+    chatThinkLevel: (THINK_LEVELS as readonly string[]).includes(thinkLevel ?? "") ? (thinkLevel as ThinkLevel) : "medium",
     chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 80,
