@@ -43,18 +43,16 @@ export interface AgentOptions {
   /**
    * When `request.think` allows thinking: "always" thinks at `request.think` on every step. "adaptive" thinks on the
    * key steps (the first step, after a failed tool call, at the wrap-up note and at the limit) and answers directly
-   * otherwise. "tiered" thinks fully on the key steps and at a capped level (`ROUTINE_THINK`) on routine steps.
-   * Default "always".
+   * otherwise. Default "always". Switching thinking on and off between steps makes Ollama re-read the whole prompt
+   * (its cache depends on the thinking setting), so "adaptive" saves tokens but often costs time on long tasks;
+   * to think less, ask for a lower level (`request.think: "medium"`) on every step instead.
    */
   thinking?: ThinkingMode;
   signal?: AbortSignal;
   events?: AgentEvents;
 }
 
-export type ThinkingMode = "always" | "adaptive" | "tiered";
-
-/** Reasoning level for routine steps in "tiered" mode. On Nemotron 3.5 Super it writes about a third of the reasoning tokens of full thinking. */
-export const ROUTINE_THINK = "medium";
+export type ThinkingMode = "always" | "adaptive";
 
 export interface AgentResult {
   /** The final answer's text. */
@@ -136,9 +134,8 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     compact(messages, opts.request.contextTokens);
     events.onStep?.(step);
 
-    // Thinking is most of the generated tokens, and generating is most of the time. The key steps (planning the first
-    // move, recovering from a failure, wrapping up) get the full budget. Adaptive mode skips thinking on routine steps;
-    // tiered mode caps it there instead, which keeps the model on track at a fraction of the tokens.
+    // Thinking is most of the generated tokens. Adaptive mode keeps it for the key steps (planning the first move,
+    // recovering from a failure, wrapping up) and skips it on routine steps.
     const think = stepThink(opts.request.think, mode, step === 1 || lastFailed || step === wrapUp || lastStep);
     if (think !== undefined && think !== false) usage.thinkingSteps++;
 
@@ -246,12 +243,10 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 
 const MAX_RESENDS = 3;
 
-/** The `think` value for one step: the requested setting on key steps, and on routine steps as the mode says. */
+/** The `think` value for one step: the requested setting, except on routine steps in adaptive mode. */
 export function stepThink(requested: ChatRequest["think"], mode: ThinkingMode, keyStep: boolean): ChatRequest["think"] {
   if (requested === false || requested === undefined || keyStep || mode === "always") return requested;
-  if (mode === "adaptive") return false;
-  // Tiered: cap full thinking; a level the user already chose that is lower than full stays as it is.
-  return requested === true || requested === "high" ? ROUTINE_THINK : requested;
+  return false;
 }
 
 /** True when an earlier, not yet elided result of the same tool has exactly this text. */

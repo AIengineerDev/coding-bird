@@ -318,51 +318,36 @@ describe("agent loop", () => {
     expect(thinkFlags.every((t) => t === false)).toBe(true);
   });
 
-  it("caps thinking on routine steps in tiered mode and totals usage", async () => {
-    const thinkFlags: ChatRequest["think"][] = [];
+  it("totals reasoning, prefill and decode over all steps", async () => {
     const stepUsage: number[] = [];
-    let n = 0;
     const busy = {
       kind: "ollama",
       baseUrl: "http://mock",
       async *chat(req: ChatRequest) {
-        n++;
-        thinkFlags.push(req.think);
         req.onThinking?.("plan");
-        const call = n === 2 ? { name: "read_file", arguments: { path: "missing.ts" } } : { name: "git_status", arguments: {} };
-        if (req.tools) req.onToolCalls?.([{ id: `c${n}`, ...call, rawArguments: JSON.stringify(call.arguments) }]);
+        if (req.tools) req.onToolCalls?.([{ id: "c", name: "git_status", arguments: {}, rawArguments: "{}" }]);
         else yield "Done.";
         req.onUsage?.({ promptTokens: 10, outputTokens: 5, prefillMs: 100, decodeMs: 250 });
       },
     } as unknown as Provider;
-    const messages: ChatMessage[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
     const result = await runAgent({
       provider: busy,
-      request: { model: "m", think: true },
-      messages,
+      request: { model: "m", think: "medium" },
+      messages: [{ role: "system", content: "s" }, { role: "user", content: "q" }],
       tools: tools(),
-      maxSteps: 8,
-      thinking: "tiered",
+      maxSteps: 2,
       events: { onStepUsage: (step) => stepUsage.push(step) },
     });
-    const m = "medium";
-    expect(thinkFlags).toEqual([true, m, true, m, m, m, true, m, true]);
-    expect(result.usage.thinkingSteps).toBe(9);
-    expect(result.usage.thinkingChars).toBe(36);
-    expect(result.usage.prefillMs).toBe(900);
-    expect(result.usage.decodeMs).toBe(2250);
-    expect(stepUsage).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(result.usage).toMatchObject({ thinkingSteps: 3, thinkingChars: 12, prefillMs: 300, decodeMs: 750 });
+    expect(stepUsage).toEqual([1, 2, 3]);
   });
 
   it("picks each step's think value from the mode", () => {
     expect(stepThink(true, "always", false)).toBe(true);
     expect(stepThink(true, "adaptive", false)).toBe(false);
     expect(stepThink(true, "adaptive", true)).toBe(true);
-    expect(stepThink(true, "tiered", false)).toBe("medium");
-    expect(stepThink("high", "tiered", false)).toBe("medium");
-    expect(stepThink("low", "tiered", false)).toBe("low");
-    expect(stepThink(true, "tiered", true)).toBe(true);
-    expect(stepThink(false, "tiered", false)).toBe(false);
+    expect(stepThink("medium", "adaptive", false)).toBe(false);
+    expect(stepThink(false, "always", true)).toBe(false);
     expect(stepThink(undefined, "adaptive", false)).toBeUndefined();
     expect(stepThink("medium", "always", true)).toBe("medium");
   });

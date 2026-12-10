@@ -16,10 +16,7 @@ export interface Settings {
   chatThink: boolean;
   /** With chatThink: reason on every agent step instead of only where it pays off (first step, failures, wrap-up). */
   chatThinkEveryStep: boolean;
-  /**
-   * How much the agent reasons per step, with chatThink on: "full" on every step; "tiered" fully on key steps (first
-   * step, failures, wrap-up) and at Ollama's "medium" level on routine steps; "medium" on every step.
-   */
+  /** How much the agent reasons per step, with chatThink on: "full", or Ollama's "medium" level on every step. */
   chatThinkLevel: ThinkLevel;
   /** How long Ollama keeps the chat model loaded between messages. */
   chatKeepAlive: string;
@@ -40,7 +37,7 @@ export interface ConfigReader {
 
 const KINDS: ProviderKind[] = ["ollama", "llamacpp", "openai"];
 
-export const THINK_LEVELS = ["full", "tiered", "medium"] as const;
+export const THINK_LEVELS = ["full", "medium"] as const;
 export type ThinkLevel = (typeof THINK_LEVELS)[number];
 
 /** The agent's `think` request value and thinking mode for these settings. */
@@ -50,8 +47,7 @@ export function agentThinking(s: Pick<Settings, "chatThink" | "chatThinkEverySte
 } {
   if (!s.chatThink) return { think: false, mode: "always" };
   if (!s.chatThinkEveryStep) return { think: true, mode: "adaptive" };
-  if (s.chatThinkLevel === "medium") return { think: "medium", mode: "always" };
-  return { think: true, mode: s.chatThinkLevel === "tiered" ? "tiered" : "always" };
+  return { think: s.chatThinkLevel === "medium" ? "medium" : true, mode: "always" };
 }
 
 /** Used when neither the user nor the hardware profile names a chat model. */

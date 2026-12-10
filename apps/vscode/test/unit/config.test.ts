@@ -24,14 +24,13 @@ describe("readSettings", () => {
   });
 
   it("maps the thinking settings to the agent's think value and mode", () => {
-    const t = (chatThink: boolean, chatThinkEveryStep: boolean, chatThinkLevel: "full" | "tiered" | "medium") =>
+    const t = (chatThink: boolean, chatThinkEveryStep: boolean, chatThinkLevel: "full" | "medium") =>
       agentThinking({ chatThink, chatThinkEveryStep, chatThinkLevel });
     expect(t(true, true, "full")).toEqual({ think: true, mode: "always" });
-    expect(t(true, true, "tiered")).toEqual({ think: true, mode: "tiered" });
     expect(t(true, true, "medium")).toEqual({ think: "medium", mode: "always" });
-    expect(t(true, false, "tiered")).toEqual({ think: true, mode: "adaptive" });
+    expect(t(true, false, "medium")).toEqual({ think: true, mode: "adaptive" });
     expect(t(false, true, "medium")).toEqual({ think: false, mode: "always" });
-    expect(readSettings(reader({ "chat.thinkLevel": "tiered" })).chatThinkLevel).toBe("tiered");
+    expect(readSettings(reader({ "chat.thinkLevel": "medium" })).chatThinkLevel).toBe("medium");
     expect(readSettings(reader({ "chat.thinkLevel": "bogus" })).chatThinkLevel).toBe("full");
   });
 
