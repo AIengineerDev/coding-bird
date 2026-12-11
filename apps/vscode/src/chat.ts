@@ -1,9 +1,10 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
+import { basename, resolve } from "node:path";
 import { runAgent, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
 import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
-import { WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
+import { pickAgentRoot, WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
 import { agentThinking, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
@@ -341,9 +342,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (!folder || folder.uri.scheme !== "file") {
       return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: agent ? "no folder open" : "", writable: false };
     }
+    const gitPath = gitExecutable();
+    // A window opened on a parent folder: work in the repository inside it, as VS Code's Git view does.
+    const picked = agent
+      ? await pickAgentRoot(folder.uri.fsPath, { gitPath, prefer: [editorUri?.scheme === "file" ? editorUri.fsPath : undefined, selectedRepo()] })
+      : { root: folder.uri.fsPath, otherRepos: [] };
     const tools = new WorkspaceTools({
-      root: folder.uri.fsPath,
-      gitPath: gitExecutable(),
+      root: picked.root,
+      gitPath,
       maxResultChars: Math.min(24_000, Math.round(this.session.settings.chatContextTokens * 0.6)),
       write: writable,
       files: editorFiles,
@@ -351,10 +357,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (!agent) return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: "", writable: false };
     const files = await tools.files().catch(() => [] as string[]);
     const [git, standards] = await Promise.all([tools.gitInfo().catch(() => undefined), loadStandards(tools.root, files)]);
+    const name = tools.root === resolve(folder.uri.fsPath) ? folder.name : `${folder.name}/${basename(tools.root)}`;
     const system = systemPrompt({
-      workspaceName: folder.name,
+      workspaceName: name,
       root: tools.root,
-      otherFolders: folders.filter((f) => f !== folder).map((f) => f.name),
+      otherFolders: [...folders.filter((f) => f !== folder).map((f) => f.name), ...picked.otherRepos.map((r) => `${folder.name}/${r}`)],
       git,
       topLevel: topLevel(files),
       fileCount: files.length,
@@ -365,9 +372,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       date: new Date().toISOString().slice(0, 10),
     });
     log.info(
-      `Agent workspace ${folder.name}: ${files.length} files, ${git?.branch ?? "no git"}, instructions: ${standards.instructions.map((f) => f.path).join(", ") || "none"}; system prompt ${system.length} chars`,
+      `Agent workspace ${name}${name !== folder.name ? ` (repository inside the open folder; others: ${picked.otherRepos.join(", ") || "none"})` : ""}: ${files.length} files, ${git?.branch ?? "no git"}, instructions: ${standards.instructions.map((f) => f.path).join(", ") || "none"}; system prompt ${system.length} chars`,
     );
-    const label = `${folder.name}${git?.branch ? ` · ${git.branch}` : ""}${standards.instructions.length ? ` · ${standards.instructions.map((f) => f.path).join(", ")}` : ""}`;
+    const label = `${name}${git?.branch ? ` · ${git.branch}` : ""}${standards.instructions.length ? ` · ${standards.instructions.map((f) => f.path).join(", ")}` : ""}`;
     return { system, tools, label, writable };
   }
 
@@ -476,6 +483,19 @@ function activeFile(tools: WorkspaceTools): string | undefined {
   const rel = tools.rel(editor.document.uri.fsPath);
   if (rel.startsWith("..")) return undefined;
   return `${rel}, line ${editor.selection.active.line + 1}`;
+}
+
+/** The repository selected in VS Code's Git view, if its git extension is running. */
+function selectedRepo(): string | undefined {
+  try {
+    const ext = vscode.extensions.getExtension<{
+      getAPI(v: 1): { repositories: { rootUri: vscode.Uri; ui: { selected: boolean } }[] };
+    }>("vscode.git");
+    if (!ext?.isActive) return undefined;
+    return ext.exports.getAPI(1).repositories.find((r) => r.ui.selected)?.rootUri.fsPath;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The git executable VS Code's git extension uses, which honours the user's git.path setting. */

@@ -904,3 +904,61 @@ async function walk(root: string, limit = 20_000): Promise<string[]> {
   }
   return out.sort();
 }
+
+// ---------- picking the repository ----------
+
+export interface NestedRepo {
+  /** Absolute path of the repository's working tree. */
+  path: string;
+  /** True when .git is a file: a linked worktree or submodule, not the main checkout. */
+  linked: boolean;
+}
+
+/**
+ * Git repositories in the folder's direct subfolders. VS Code's Git view finds these too
+ * (git.repositoryScanMaxDepth defaults to 1), so a window opened on a parent folder still shows
+ * a branch in the status bar even though the folder itself is not a repository.
+ */
+export async function findNestedRepos(root: string): Promise<NestedRepo[]> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const repos: NestedRepo[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory() || SKIP_DIRS.has(e.name)) continue;
+    const dotGit = await stat(join(root, e.name, ".git")).catch(() => undefined);
+    if (dotGit) repos.push({ path: join(root, e.name), linked: !dotGit.isDirectory() });
+  }
+  return repos.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export interface AgentRoot {
+  /** Folder the agent works in: the open folder, or the repository inside it. */
+  root: string;
+  /** Other repositories next to the chosen one, as paths relative to the open folder. */
+  otherRepos: string[];
+}
+
+/**
+ * Where the agent should work. The open folder when it is (inside) a git repository or holds none;
+ * otherwise the nested repository that holds one of the `prefer` paths (the active editor's file,
+ * then the repository selected in VS Code's Git view), else the only main checkout, else the first.
+ */
+export async function pickAgentRoot(folder: string, opts: { gitPath?: string; prefer?: (string | undefined)[] } = {}): Promise<AgentRoot> {
+  const probe = new WorkspaceTools({ root: folder, gitPath: opts.gitPath });
+  if (await probe.inGit()) return { root: probe.root, otherRepos: [] };
+  const repos = await findNestedRepos(probe.root);
+  if (repos.length === 0) return { root: probe.root, otherRepos: [] };
+  const holds = (repo: string, p: string) => {
+    const r = relative(repo, resolve(p));
+    return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+  };
+  const preferred = (opts.prefer ?? [])
+    .filter((p): p is string => !!p)
+    .map((p) => repos.find((r) => holds(r.path, p)))
+    .find(Boolean);
+  const main = repos.filter((r) => !r.linked);
+  const chosen = preferred ?? (main.length ? main[0]! : repos[0]!);
+  return {
+    root: chosen.path,
+    otherRepos: repos.filter((r) => r !== chosen).map((r) => relative(probe.root, r.path).split(sep).join("/")),
+  };
+}

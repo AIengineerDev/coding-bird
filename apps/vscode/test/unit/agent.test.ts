@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compact, isMalformedToolCall, looksCutOff, runAgent, stepThink, systemPrompt, topLevel, wrapUpStep } from "../../src/agent/agent.js";
 import { formatStandards, loadStandards } from "../../src/agent/standards.js";
 import { editPreview, isRiskyCommand, isRiskyInChat, isScratchCleanup, needsApproval } from "../../src/agent/approval.js";
-import { checkRef, dropNoise, globToRegExp, isSensitive, WorkspaceTools } from "../../src/agent/workspace.js";
+import { checkRef, dropNoise, findNestedRepos, globToRegExp, isSensitive, pickAgentRoot, WorkspaceTools } from "../../src/agent/workspace.js";
 import { readFileSync, existsSync } from "node:fs";
 
 let root: string;
@@ -582,5 +582,56 @@ describe("approval", () => {
 
   it("previews only the lines an edit changes", () => {
     expect(editPreview("a\nb\nc\nd\ne", "a\nb\nX\nd\ne")).toBe("  a\n  b\n- c\n+ X\n  d\n  e");
+  });
+});
+
+describe("picking the repository when the open folder is a parent folder", () => {
+  let parent: string;
+  const g = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "pipe" });
+
+  beforeAll(() => {
+    // usport_ai/ (no git) holding app/ (repo), app-fix/ (worktree of app) and notes/ (no git)
+    parent = mkdtempSync(join(tmpdir(), "nct-parent-"));
+    const app = join(parent, "app");
+    mkdirSync(app);
+    mkdirSync(join(parent, "notes"));
+    writeFileSync(join(parent, "notes", "todo.md"), "x\n");
+    g(app, "init", "-q", "-b", "main");
+    writeFileSync(join(app, "CLAUDE.md"), "# App rules\n");
+    writeFileSync(join(app, "index.ts"), "export const a = 1;\n");
+    g(app, "add", ".");
+    g(app, "commit", "-q", "-m", "init");
+    g(app, "checkout", "-q", "-b", "task/feature");
+    g(app, "worktree", "add", "-q", "-b", "task/fix", join(parent, "app-fix"));
+  });
+
+  afterAll(() => rmSync(parent, { recursive: true, force: true }));
+
+  it("finds repositories and linked worktrees one level down", async () => {
+    const repos = await findNestedRepos(parent);
+    expect(repos.map((r) => [r.path.slice(parent.length + 1), r.linked])).toEqual([
+      ["app", false],
+      ["app-fix", true],
+    ]);
+  });
+
+  it("works in the main checkout, and the agent then sees its branch and instructions", async () => {
+    const picked = await pickAgentRoot(parent);
+    expect(picked).toEqual({ root: join(parent, "app"), otherRepos: ["app-fix"] });
+    const t = new WorkspaceTools({ root: picked.root });
+    expect((await t.gitInfo())?.branch).toBe("task/feature");
+    expect((await t.files()).includes("CLAUDE.md")).toBe(true);
+  });
+
+  it("prefers the repository holding the active file", async () => {
+    const picked = await pickAgentRoot(parent, { prefer: [join(parent, "app-fix", "index.ts")] });
+    expect(picked.root).toBe(join(parent, "app-fix"));
+    expect(picked.otherRepos).toEqual(["app"]);
+  });
+
+  it("keeps the open folder when it is a repository or holds none", async () => {
+    expect((await pickAgentRoot(join(parent, "app"))).root).toBe(join(parent, "app"));
+    expect((await pickAgentRoot(join(parent, "notes"))).root).toBe(join(parent, "notes"));
   });
 });
