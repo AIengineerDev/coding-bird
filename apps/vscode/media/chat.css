@@ -117,8 +117,7 @@ button.stop {
   border-radius: 3px;
 }
 .ctx,
-.stats,
-.wait {
+.stats {
   font-size: 0.82em;
   color: var(--vscode-descriptionForeground);
 }
@@ -334,4 +333,108 @@ pre.approval-body {
 }
 .approval-result.deny {
   color: var(--vscode-editorError-foreground);
+}
+
+/* ---------- working indicator ---------- */
+.working {
+  --accent: var(--vscode-progressBar-background, var(--vscode-textLink-foreground, #0e70c0));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 2px;
+  padding: 5px 10px 5px 8px;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  animation: working-in 180ms ease-out;
+}
+.working[data-phase="approve"] {
+  --accent: var(--vscode-editorWarning-foreground, #cca700);
+}
+.spinner {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0deg, transparent 40deg, var(--accent) 360deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  animation: working-spin 0.85s linear infinite;
+}
+.working[data-phase="approve"] .spinner {
+  animation-duration: 2.4s;
+}
+.working-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: linear-gradient(
+    90deg,
+    var(--vscode-descriptionForeground) 0%,
+    var(--vscode-descriptionForeground) 35%,
+    var(--vscode-foreground) 50%,
+    var(--vscode-descriptionForeground) 65%,
+    var(--vscode-descriptionForeground) 100%
+  );
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: working-shimmer 2.2s linear infinite;
+}
+.working[data-phase="tool"] .working-label {
+  font-family: var(--vscode-editor-font-family);
+}
+.working-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+.working-time::before {
+  content: "· ";
+}
+@keyframes working-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes working-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+@keyframes working-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .working,
+  .working-label {
+    animation: none;
+  }
+  .working-label {
+    color: var(--vscode-descriptionForeground);
+    background: none;
+  }
+  .spinner {
+    animation: working-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes working-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
 }

@@ -103,7 +103,6 @@
   function segment() {
     if (!current) return null;
     if (current.seg) return current.seg;
-    current.steps.querySelector(".wait")?.parentElement?.remove();
     const el = document.createElement("div");
     el.className = "seg";
     el.innerHTML =
@@ -136,6 +135,61 @@
     return parts.join(" · ");
   }
 
+  // ---------- working indicator ----------
+  // One row under the running turn: an animated ring, what the agent is doing, and the time since the turn began.
+
+  function fmtElapsed(ms) {
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    return `${m}m ${String(sec % 60).padStart(2, "0")}s`;
+  }
+
+  function startWorking(turn) {
+    const el = document.createElement("div");
+    el.className = "working";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.innerHTML = `<span class="spinner" aria-hidden="true"></span><span class="working-label"></span><span class="working-time">0s</span>`;
+    turn.el.querySelector(".stats").before(el);
+    const w = { el, label: el.querySelector(".working-label"), time: el.querySelector(".working-time"), started: Date.now(), phase: "" };
+    w.timer = setInterval(() => (w.time.textContent = fmtElapsed(Date.now() - w.started)), 250);
+    turn.working = w;
+    setPhase("wait", "Waiting for the model");
+  }
+
+  /** phase: wait | think | write | tool | approve. Only touches the DOM when something changed. */
+  function setPhase(phase, text) {
+    const w = current && current.working;
+    if (!w) return;
+    if (w.phase === phase && w.label.textContent === text) return;
+    w.phase = phase;
+    w.el.dataset.phase = phase;
+    w.label.textContent = text;
+    w.label.title = text;
+  }
+
+  /** After a tool finishes or an approval is answered: show the next running tool, or that the model is up again. */
+  function resumePhase() {
+    if (!current) return;
+    if (current.awaiting && current.awaiting.size) return setPhase("approve", "Waiting for your approval");
+    const running = [...current.tools.values()].filter((r) => r.classList.contains("running"));
+    if (running.length) {
+      const label = running[running.length - 1].querySelector(".tool-label").textContent;
+      return setPhase("tool", `Running ${label}`);
+    }
+    if (current.segs) setPhase("think", "Thinking");
+    else setPhase("wait", "Waiting for the model");
+  }
+
+  function stopWorking(turn) {
+    const w = turn && turn.working;
+    if (!w) return;
+    clearInterval(w.timer);
+    w.el.remove();
+    turn.working = null;
+  }
+
   function setBusy(b) {
     busy = b;
     send.textContent = b ? "Stop" : "Send";
@@ -161,15 +215,17 @@
         const el = add(
           "assistant",
           `<div class="who">${escapeHtml(m.model)}${m.workspace ? ` <span class="ws">${escapeHtml(m.workspace)}</span>` : ""}</div>` +
-            `<div class="steps"><div class="body"><span class="wait">Waiting for the model…</span></div></div><div class="stats"></div>`,
+            `<div class="steps"></div><div class="stats"></div>`,
         );
-        current = { el, steps: el.querySelector(".steps"), seg: null, tools: new Map() };
+        current = { el, steps: el.querySelector(".steps"), seg: null, tools: new Map(), awaiting: new Set() };
+        startWorking(current);
         setBusy(true);
         break;
       }
       case "step":
         // A new model call: its thinking and text go below the tool calls of the previous one.
         if (current) current.seg = null;
+        resumePhase();
         break;
       case "thinking": {
         const seg = segment();
@@ -178,6 +234,7 @@
         seg.thinking.hidden = false;
         if (!seg.text) seg.thinking.open = true;
         seg.thinking.querySelector(".think-body").textContent = seg.thinkText;
+        setPhase("think", "Thinking");
         scrollDown();
         break;
       }
@@ -190,6 +247,7 @@
         }
         seg.text += m.delta;
         seg.body.innerHTML = markdown(seg.text);
+        setPhase("write", "Writing");
         scrollDown();
         break;
       }
@@ -204,6 +262,7 @@
         seg.tools.appendChild(row);
         current.tools.set(m.id, row);
         current.toolCount = (current.toolCount || 0) + 1;
+        resumePhase();
         scrollDown();
         break;
       }
@@ -214,6 +273,8 @@
         row.classList.toggle("failed", !m.ok);
         row.querySelector(".tool-sum").textContent = m.summary;
         row.querySelector(".tool-out").textContent = m.output;
+        current.awaiting.delete(m.id);
+        resumePhase();
         break;
       }
       case "approval": {
@@ -233,6 +294,8 @@
         card.querySelector(".approval-body").textContent = m.body;
         row.after(card);
         card.querySelector("button").focus();
+        current.awaiting.add(m.id);
+        resumePhase();
         scrollDown();
         break;
       }
@@ -242,6 +305,10 @@
         const label = { allow: "Approved", always: "Approved for this chat", deny: "Declined" }[m.decision] || m.decision;
         card.querySelector(".approval-actions").outerHTML = `<div class="approval-result ${m.decision}">${label}</div>`;
         if (m.decision !== "deny") card.querySelector(".approval-body").remove();
+        if (current) {
+          current.awaiting.delete(m.id);
+          resumePhase();
+        }
         break;
       }
       case "notice":
@@ -262,6 +329,7 @@
         break;
       }
       case "done":
+        stopWorking(current);
         if (current) {
           for (const seg of current.segs || []) finishThinking(seg);
           const last = current.seg;
@@ -277,11 +345,11 @@
         input.focus();
         break;
       case "error":
+        stopWorking(current);
         if (current) {
           const err = document.createElement("div");
           err.className = "error";
           err.textContent = m.message;
-          current.steps.querySelector(".wait")?.parentElement?.remove();
           current.steps.appendChild(err);
           current.el.classList.add("failed");
         } else add("error", escapeHtml(m.message));
@@ -289,6 +357,7 @@
         setBusy(false);
         break;
       case "cleared":
+        stopWorking(current);
         log.innerHTML = '<div id="empty">New conversation. Shift+Enter for a new line.</div>';
         current = null;
         setBusy(false);

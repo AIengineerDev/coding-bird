@@ -143,6 +143,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const s = this.session.settings;
     const ac = new AbortController();
     this.abort = ac;
+    // VS Code's own thin progress bar along the top of the view, alongside the spinner in the panel.
+    let endProgress!: () => void;
+    const finished = new Promise<void>((done) => (endProgress = done));
+    void vscode.window.withProgress({ location: { viewId: CHAT_VIEW_ID } }, () => finished);
     const post = (msg: unknown) => void this.view?.webview.postMessage(msg);
     const started = performance.now();
     let firstTokenMs: number | undefined;
@@ -250,6 +254,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           : { type: "error", message: describe(err) },
       );
     } finally {
+      endProgress();
       this.abort = undefined;
       for (const resolve of this.pending.values()) resolve("deny");
       this.pending.clear();
