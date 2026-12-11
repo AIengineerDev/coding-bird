@@ -5,10 +5,11 @@ import { CHAT_VIEW_ID, ChatViewProvider } from "./chat.js";
 import { apiKeySecretName, SECTION } from "./config.js";
 import { detectHardware } from "./hardware.js";
 import { initLogger, log } from "./logger.js";
+import { LEGACY_SECTION, migrateLegacySettings, type Scope, type ScopedConfig } from "./migrate.js";
 import { describe, Session } from "./session.js";
 
 /** Returned from activate() so integration tests (and later, other extensions) can drive the extension. */
-export interface NewCodingToolApi {
+export interface CodingBirdApi {
   /** Sends one user message to the chat model and resolves with the full reply. */
   ask(prompt: string): Promise<string>;
   /** Runs a health check and lists models. */
@@ -18,8 +19,10 @@ export interface NewCodingToolApi {
 const SYSTEM_PROMPT =
   "You are a concise coding assistant inside VS Code. Answer clearly. Use fenced code blocks for code.";
 
-export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
+export function activate(context: vscode.ExtensionContext): CodingBirdApi {
   context.subscriptions.push(initLogger());
+
+  void migrateSettings();
 
   const hw = detectHardware();
   const profile = pickProfile(hw);
@@ -37,12 +40,12 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
   context.subscriptions.push(session);
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  status.command = "newcodingtool.checkConnection";
+  status.command = "codingbird.checkConnection";
   const renderStatus = (state: "idle" | "busy" | "error" = "idle", detail?: string) => {
     const s = session.settings;
     const icon = state === "busy" ? "$(loading~spin)" : state === "error" ? "$(warning)" : "$(sparkle)";
     status.text = `${icon} ${s.chatModel}`;
-    status.tooltip = `NewCodingTool: ${s.provider} at ${s.endpoint}${detail ? `\n${detail}` : ""}\nClick to check the connection.`;
+    status.tooltip = `Coding Bird: ${s.provider} at ${s.endpoint}${detail ? `\n${detail}` : ""}\nClick to check the connection.`;
     status.show();
   };
   renderStatus();
@@ -54,7 +57,7 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
     vscode.window.registerWebviewViewProvider(CHAT_VIEW_ID, chatView, { webviewOptions: { retainContextWhenHidden: true } }),
   );
 
-  const api: NewCodingToolApi = {
+  const api: CodingBirdApi = {
     ask: (prompt) =>
       session.chat([
         { role: "system", content: SYSTEM_PROMPT },
@@ -70,13 +73,13 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
   };
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("newcodingtool.ask", () => vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`)),
-    vscode.commands.registerCommand("newcodingtool.newChat", async () => {
+    vscode.commands.registerCommand("codingbird.ask", () => vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`)),
+    vscode.commands.registerCommand("codingbird.newChat", async () => {
       await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
       chatView.clear();
     }),
 
-    vscode.commands.registerCommand("newcodingtool.testAutocomplete", async () => {
+    vscode.commands.registerCommand("codingbird.testAutocomplete", async () => {
       const editor = vscode.window.activeTextEditor;
       if (!editor) return void vscode.window.showInformationMessage("Open a file and place the cursor first.");
       const doc = editor.document;
@@ -100,7 +103,7 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
       }
     }),
 
-    vscode.commands.registerCommand("newcodingtool.checkConnection", async () => {
+    vscode.commands.registerCommand("codingbird.checkConnection", async () => {
       const s = session.settings;
       const result = await api.checkConnection();
       if (!result.ok) {
@@ -118,7 +121,7 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
       log.info(`${base} Models: ${result.models.join(", ") || "none"}`);
     }),
 
-    vscode.commands.registerCommand("newcodingtool.setApiKey", async () => {
+    vscode.commands.registerCommand("codingbird.setApiKey", async () => {
       const endpoint = session.settings.endpoint;
       const key = await vscode.window.showInputBox({
         title: `API key for ${endpoint}`,
@@ -132,15 +135,33 @@ export function activate(context: vscode.ExtensionContext): NewCodingToolApi {
       void vscode.window.showInformationMessage(key ? "API key saved." : "API key removed.");
     }),
 
-    vscode.commands.registerCommand("newcodingtool.showLogs", () => log.show()),
+    vscode.commands.registerCommand("codingbird.showLogs", () => log.show()),
   );
 
   return api;
 }
 
+/** Carries settings over from the extension's earlier name (newcodingtool.*). */
+async function migrateSettings() {
+  const scoped = (section: string): ScopedConfig => {
+    const cfg = vscode.workspace.getConfiguration(section);
+    return {
+      inspect: (key) => cfg.inspect(key),
+      update: (key, value, scope: Scope) =>
+        cfg.update(key, value, scope === "global" ? vscode.ConfigurationTarget.Global : vscode.ConfigurationTarget.Workspace),
+    };
+  };
+  try {
+    const copied = await migrateLegacySettings(scoped(LEGACY_SECTION), scoped(SECTION));
+    if (copied.length) log.info(`Copied settings from ${LEGACY_SECTION}.* to ${SECTION}.*: ${copied.join(", ")}`);
+  } catch (err) {
+    log.warn(`Could not copy old ${LEGACY_SECTION}.* settings: ${describe(err)}`);
+  }
+}
+
 async function showError(err: unknown) {
-  const pick = await vscode.window.showErrorMessage(`NewCodingTool: ${describe(err)}`, "Open Settings", "Show Logs");
-  if (pick === "Open Settings") void vscode.commands.executeCommand("workbench.action.openSettings", "newcodingtool");
+  const pick = await vscode.window.showErrorMessage(`Coding Bird: ${describe(err)}`, "Open Settings", "Show Logs");
+  if (pick === "Open Settings") void vscode.commands.executeCommand("workbench.action.openSettings", "codingbird");
   if (pick === "Show Logs") log.show();
 }
 

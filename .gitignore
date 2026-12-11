@@ -7,5 +7,4 @@ out/
 coverage/
 evals/results/
 .DS_Store
-apps/vscode/README.md
 apps/vscode/LICENSE

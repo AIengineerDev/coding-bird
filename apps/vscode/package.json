@@ -1,17 +1,49 @@
 {
-  "name": "newcodingtool-vscode",
-  "displayName": "NewCodingTool",
-  "description": "Local-first AI coding assistant powered only by open-weight models from US and EU labs.",
-  "version": "0.0.1",
-  "publisher": "newcodingtool",
+  "name": "coding-bird",
+  "displayName": "Coding Bird",
+  "description": "A free, local AI coding agent for VS Code. Chat with your codebase, edit files and run tests with open-weight models on your own machine via Ollama.",
+  "version": "0.1.0",
+  "publisher": "aiengineerdev",
   "license": "MIT",
-  "private": true,
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1B4F8C",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AIengineerDev/coding-bird"
+  },
+  "bugs": {
+    "url": "https://github.com/AIengineerDev/coding-bird/issues"
+  },
+  "homepage": "https://github.com/AIengineerDev/coding-bird#readme",
+  "qna": "https://github.com/AIengineerDev/coding-bird/issues",
+  "pricing": "Free",
   "engines": {
     "vscode": "^1.95.0"
   },
   "categories": [
     "AI",
-    "Programming Languages"
+    "Chat",
+    "Programming Languages",
+    "Machine Learning"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "coding agent",
+    "local ai",
+    "ollama",
+    "llama.cpp",
+    "open-weight",
+    "open source",
+    "offline",
+    "privacy",
+    "chat",
+    "llm",
+    "nemotron",
+    "code assistant"
   ],
   "main": "./dist/extension.cjs",
   "activationEvents": [
@@ -20,42 +52,42 @@
   "contributes": {
     "commands": [
       {
-        "command": "newcodingtool.ask",
+        "command": "codingbird.ask",
         "title": "Open Chat",
-        "category": "NewCodingTool",
+        "category": "Coding Bird",
         "icon": "$(comment-discussion)"
       },
       {
-        "command": "newcodingtool.newChat",
+        "command": "codingbird.newChat",
         "title": "New Chat",
-        "category": "NewCodingTool",
+        "category": "Coding Bird",
         "icon": "$(add)"
       },
       {
-        "command": "newcodingtool.testAutocomplete",
+        "command": "codingbird.testAutocomplete",
         "title": "Test Autocomplete at Cursor",
-        "category": "NewCodingTool"
+        "category": "Coding Bird"
       },
       {
-        "command": "newcodingtool.checkConnection",
+        "command": "codingbird.checkConnection",
         "title": "Check Model Connection",
-        "category": "NewCodingTool"
+        "category": "Coding Bird"
       },
       {
-        "command": "newcodingtool.setApiKey",
+        "command": "codingbird.setApiKey",
         "title": "Set API Key for Endpoint",
-        "category": "NewCodingTool"
+        "category": "Coding Bird"
       },
       {
-        "command": "newcodingtool.showLogs",
+        "command": "codingbird.showLogs",
         "title": "Show Logs",
-        "category": "NewCodingTool"
+        "category": "Coding Bird"
       }
     ],
     "configuration": {
-      "title": "NewCodingTool",
+      "title": "Coding Bird",
       "properties": {
-        "newcodingtool.provider": {
+        "codingbird.provider": {
           "type": "string",
           "enum": [
             "ollama",
@@ -70,35 +102,38 @@
           "default": "ollama",
           "description": "Which inference backend to talk to."
         },
-        "newcodingtool.endpoint": {
+        "codingbird.endpoint": {
           "type": "string",
           "default": "",
           "markdownDescription": "Base URL of the backend. Leave empty for the default: `http://127.0.0.1:11434` (Ollama), `http://127.0.0.1:8080` (llama.cpp), `http://127.0.0.1:8000/v1` (OpenAI-compatible, include `/v1`)."
         },
-        "newcodingtool.chat.model": {
+        "codingbird.chat.model": {
           "type": "string",
           "default": "",
           "markdownDescription": "Model name for chat, as the backend knows it (for Ollama, the tag shown by `ollama list`). Leave empty to use your hardware profile's default (Nemotron 3.5 Super on a 64 GB+ Mac)."
         },
-        "newcodingtool.chat.contextTokens": {
+        "codingbird.chat.contextTokens": {
           "type": "number",
           "default": 32768,
           "minimum": 2048,
           "description": "Context window for chat, in tokens. Larger windows use much more memory; Ollama would otherwise pick its own default, which can be 256K tokens and tens of GB."
         },
-        "newcodingtool.chat.think": {
+        "codingbird.chat.think": {
           "type": "boolean",
           "default": true,
           "description": "Let thinking models (such as Nemotron) reason before answering. The reasoning shows in a collapsible section of the chat panel. Ollama only."
         },
-        "newcodingtool.chat.thinkEveryStep": {
+        "codingbird.chat.thinkEveryStep": {
           "type": "boolean",
           "default": true,
           "description": "With chat.think on, let the agent reason before every tool step (the default). Off: it reasons only on the first step, after a failed tool call and when wrapping up, which saves tokens on routine work but made Nemotron lose its way on multi-file tasks in our benchmark."
         },
-        "newcodingtool.chat.thinkLevel": {
+        "codingbird.chat.thinkLevel": {
           "type": "string",
-          "enum": ["full", "medium"],
+          "enum": [
+            "full",
+            "medium"
+          ],
           "enumDescriptions": [
             "Full reasoning on every step.",
             "Ollama's \"medium\" reasoning level on every step: fewer tokens, faster tasks."
@@ -106,24 +141,24 @@
           "default": "medium",
           "description": "How much the agent reasons per step, with chat.think and chat.thinkEveryStep on. Reasoning is most of what the model generates, so lower levels finish tasks faster. The level stays the same for the whole task: changing it between steps makes Ollama re-read the whole conversation. Levels need a model that offers them (Nemotron 3.5 Super does)."
         },
-        "newcodingtool.chat.keepAlive": {
+        "codingbird.chat.keepAlive": {
           "type": "string",
           "default": "30m",
           "markdownDescription": "How long Ollama keeps the chat model in memory after a message, e.g. `30m`, `2h` or `-1` for always. Large models take 20 seconds or more to load."
         },
-        "newcodingtool.chat.agent": {
+        "codingbird.chat.agent": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Let the chat model read the open workspace by itself: list, read and search files, and look at git status, the branch diff and the log. It also loads the workspace's own instructions (`CLAUDE.md`, `AGENTS.md`, Copilot and Cursor rules, `CONTRIBUTING.md`) into the conversation. Editing and commands are governed by `chat.permissions`. Needs a model with tool calling."
         },
-        "newcodingtool.chat.maxSteps": {
+        "codingbird.chat.maxSteps": {
           "type": "number",
           "default": 80,
           "minimum": 1,
           "maximum": 200,
           "description": "Most tool-calling steps the chat model may take for one message before it has to answer. At three quarters of the limit the model is told to run the checks and wrap up; at the limit the panel offers Continue."
         },
-        "newcodingtool.chat.permissions": {
+        "codingbird.chat.permissions": {
           "type": "string",
           "enum": [
             "readOnly",
@@ -140,12 +175,12 @@
           "default": "ask",
           "markdownDescription": "Whether the chat model may edit files and run commands in the workspace, and what waits for your OK. Edits go through VS Code, so in a file open in the editor you can undo them with Cmd+Z."
         },
-        "newcodingtool.autocomplete.model": {
+        "codingbird.autocomplete.model": {
           "type": "string",
           "default": "",
           "description": "Fill-in-the-middle base model for autocomplete, as the backend knows it."
         },
-        "newcodingtool.requestTimeoutSeconds": {
+        "codingbird.requestTimeoutSeconds": {
           "type": "number",
           "default": 120,
           "minimum": 5,
@@ -156,17 +191,17 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "newcodingtool",
-          "title": "NewCodingTool",
-          "icon": "$(sparkle)"
+          "id": "codingbird",
+          "title": "Coding Bird",
+          "icon": "media/bird.svg"
         }
       ]
     },
     "views": {
-      "newcodingtool": [
+      "codingbird": [
         {
           "type": "webview",
-          "id": "newcodingtool.chat",
+          "id": "codingbird.chat",
           "name": "Chat"
         }
       ]
@@ -174,8 +209,8 @@
     "menus": {
       "view/title": [
         {
-          "command": "newcodingtool.newChat",
-          "when": "view == newcodingtool.chat",
+          "command": "codingbird.newChat",
+          "when": "view == codingbird.chat",
           "group": "navigation"
         }
       ]
@@ -187,7 +222,9 @@
     "typecheck": "tsc --noEmit -p .",
     "build:tests": "node esbuild.mjs --tests",
     "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
-    "package": "cp ../../README.md ../../LICENSE . && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository -o newcodingtool.vsix"
+    "package": "cp ../../LICENSE . && node esbuild.mjs --production && vsce package --no-dependencies -o coding-bird.vsix",
+    "publish:vsce": "vsce publish --no-dependencies --packagePath coding-bird.vsix",
+    "publish:ovsx": "ovsx publish coding-bird.vsix"
   },
   "devDependencies": {
     "@nct/manifest": "workspace:*",
@@ -198,6 +235,7 @@
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "mocha": "^11.0.0"
+    "mocha": "^11.0.0",
+    "ovsx": "^1.5.0"
   }
 }

@@ -1,0 +1,50 @@
+name: Publish
+
+# Runs only when started by hand from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      marketplace:
+        description: Publish to the VS Code Marketplace
+        type: boolean
+        default: true
+      openvsx:
+        description: Publish to Open VSX
+        type: boolean
+        default: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # Marketplace Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm package
+      - name: VS Code integration tests (mock backend)
+        run: xvfb-run -a pnpm test:vscode
+      - name: Publish to the VS Code Marketplace
+        if: inputs.marketplace
+        working-directory: apps/vscode
+        run: pnpm exec vsce publish --no-dependencies --packagePath coding-bird.vsix --oidc
+      - name: Publish to Open VSX
+        if: inputs.openvsx
+        working-directory: apps/vscode
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: pnpm exec ovsx publish coding-bird.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coding-bird-vsix
+          path: apps/vscode/coding-bird.vsix

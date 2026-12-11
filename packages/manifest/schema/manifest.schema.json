@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://newcodingtool.dev/schema/manifest.schema.json",
-  "title": "NewCodingTool model manifest",
+  "$id": "https://github.com/AIengineerDev/coding-bird/schema/manifest.schema.json",
+  "title": "Coding Bird model manifest",
   "description": "Model catalog and hardware profiles. Published remotely so defaults can change without a release.",
   "type": "object",
   "required": ["version", "updated", "models", "profiles"],

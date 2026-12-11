@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E8A7A"/>
+      <stop offset="1" stop-color="#1B4F8C"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <!-- bird -->
+  <g transform="translate(0,-14)">
+  <g fill="#FFFFFF">
+    <!-- body + head -->
+    <path d="M70 150 C70 110 100 84 140 84 C162 84 178 96 186 112 L214 120 L188 132 C186 168 158 194 120 194 C96 194 80 186 70 176 L44 184 L58 164 C62 160 70 158 70 150 Z"/>
+  </g>
+  <!-- wing -->
+  <path d="M96 146 C110 126 136 122 156 130 C148 154 124 168 100 166 Z" fill="#1B5F8A" opacity="0.9"/>
+  <!-- eye -->
+  <circle cx="160" cy="110" r="8" fill="#16324F"/>
+  <circle cx="162.5" cy="107.5" r="2.5" fill="#FFFFFF"/>
+  </g>
+  <g fill="none" stroke="#FFD166" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 202 L88 214 L104 226"/>
+    <path d="M136 198 L122 230"/>
+    <path d="M154 202 L170 214 L154 226"/>
+  </g>
+</svg>

@@ -7,7 +7,7 @@ import * as vscode from "vscode";
 let channel: vscode.LogOutputChannel | undefined;
 
 export function initLogger(): vscode.LogOutputChannel {
-  channel ??= vscode.window.createOutputChannel("NewCodingTool", { log: true });
+  channel ??= vscode.window.createOutputChannel("Coding Bird", { log: true });
   return channel;
 }
 

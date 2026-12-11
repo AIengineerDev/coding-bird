@@ -1,5 +1,5 @@
 {
-  "name": "newcodingtool",
+  "name": "coding-bird-monorepo",
   "private": true,
   "version": "0.0.1",
   "description": "Local-first AI coding assistant for VS Code, powered only by open-weight models.",
@@ -13,8 +13,8 @@
     "typecheck": "pnpm -r run typecheck",
     "lint": "eslint .",
     "test": "vitest run",
-    "package": "pnpm --filter newcodingtool-vscode run package",
-    "test:vscode": "pnpm --filter newcodingtool-vscode run test:vscode",
+    "package": "pnpm --filter coding-bird run package",
+    "test:vscode": "pnpm --filter coding-bird run test:vscode",
     "evals": "pnpm --filter @nct/evals run evals"
   },
   "devDependencies": {

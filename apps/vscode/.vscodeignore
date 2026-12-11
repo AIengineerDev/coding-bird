@@ -2,5 +2,7 @@
 !dist/extension.cjs
 !package.json
 !README.md
+!CHANGELOG.md
 !LICENSE
 !media/**
+!images/icon.png

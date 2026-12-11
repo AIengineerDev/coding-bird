@@ -24,5 +24,5 @@ jobs:
         run: xvfb-run -a pnpm test:vscode
       - uses: actions/upload-artifact@v4
         with:
-          name: newcodingtool-vsix
-          path: apps/vscode/newcodingtool.vsix
+          name: coding-bird-vsix
+          path: apps/vscode/coding-bird.vsix

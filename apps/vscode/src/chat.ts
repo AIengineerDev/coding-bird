@@ -8,7 +8,7 @@ import { agentThinking, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
 
-export const CHAT_VIEW_ID = "newcodingtool.chat";
+export const CHAT_VIEW_ID = "codingbird.chat";
 
 const PLAIN_SYSTEM_PROMPT =
   "You are a coding assistant inside VS Code. Answer clearly and concisely. Use fenced code blocks with a language tag for code.";

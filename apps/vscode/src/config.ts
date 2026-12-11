@@ -2,7 +2,7 @@ import { DEFAULT_BASE_URLS, type ChatRequest, type ProviderKind } from "@nct/pro
 import type { ThinkingMode } from "./agent/agent.js";
 import { PERMISSIONS, type Permissions } from "./agent/approval.js";
 
-export const SECTION = "newcodingtool";
+export const SECTION = "codingbird";
 
 export interface Settings {
   provider: ProviderKind;
