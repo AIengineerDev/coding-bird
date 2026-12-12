@@ -477,8 +477,8 @@ describe("changes", () => {
     expect(readFileSync(join(root, "src/edit-me.ts"), "utf8")).toBe("const a = 1;\nconst b = 3;\nconst c = 1;\n");
     const twice = await t.run("edit_file", { path: "src/edit-me.ts", old_text: "= 1;", new_text: "= 9;" });
     expect(twice.text).toMatch(/occurs 2 times/);
-    const missing = await t.run("edit_file", { path: "src/edit-me.ts", old_text: "  const b = 3;", new_text: "" });
-    expect(missing.text).toMatch(/not found.*line 2 apart from whitespace/);
+    const missing = await t.run("edit_file", { path: "src/edit-me.ts", old_text: "const b = 3;\nconst d = 1;", new_text: "" });
+    expect(missing.text).toMatch(/not found.*first line matches line 2, but line 3 differs/s);
   });
 
   it("creates files and refuses secrets and paths outside", async () => {

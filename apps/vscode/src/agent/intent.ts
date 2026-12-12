@@ -1,0 +1,64 @@
+/**
+ * What a chat message asks for, so the agent answers questions instead of editing, and ends analyses with a
+ * written answer in reasonable time. A guess from the wording; "change" is the default, so a request to make a
+ * change is never blocked.
+ */
+export type Intent = "change" | "question" | "analysis";
+
+/** Words that ask for a change to be made. */
+const DO = /\b(fix|add|change|update|implement|make|write|create|remove|delete|rename|refactor|apply|edit|replace|move|convert|migrate|bump|commit|run|install|generate|set up|setup|go ahead|do it|proceed)\b/i;
+
+/** Polite requests: "can you fix it?" asks for the change, not for an opinion. */
+const POLITE = /^(please\s+)?(can|could|would|will)\s+(you|u)\s+(please\s+)?/i;
+
+/** Openers of a request to look at something and report. Loose on spelling: "analzye", "analyse", "reveiw". */
+const LOOK =
+  /^(please\s+)?(anal\w*|review|rev\w*w|explain|summari[sz]e|describe|audit|investigate|inspect|walk me through|tell me|show me|look at|check out|what|why|how|where|which|who|when|is|are|does|do|did)\b/i;
+
+export function classifyIntent(message: string): Intent {
+  // Only the user's own words: drop quoted code and pasted output.
+  const text = message
+    .replace(/```[\s\S]*?```/g, " ")
+    .split("\n")
+    .filter((l) => !/^\s*>/.test(l))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "change";
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const startsWithDo = (s: string) => DO_START.test(s.replace(/^please\s+/i, ""));
+  // "Why do the tests fail? Fix them." The imperative wins.
+  if (sentences.some((s) => !s.endsWith("?") && startsWithDo(s))) return "change";
+  const asks = sentences.some((s) => s.endsWith("?"));
+
+  const polite = POLITE.exec(text);
+  if (polite) {
+    // "Can you fix it?" asks for the change; "could you explain why?" asks a question.
+    if (startsWithDo(text.slice(polite[0].length))) return "change";
+    return asks ? "question" : "change";
+  }
+  if (asks) {
+    // "Fix the import?" is a terse request.
+    if (startsWithDo(text) && !ADVICE.test(text)) return "change";
+    return "question";
+  }
+  if (LOOK.test(text)) return /\b(and|then)\s+(please\s+)?(fix|add|change|update|implement|apply|make|remove|write)\b/i.test(text) ? "change" : "analysis";
+  return "change";
+}
+
+/** A sentence that starts with a verb asking for a change. */
+const DO_START = new RegExp(`^${DO.source}`, "i");
+
+/** Asking for advice rather than for the change itself. */
+const ADVICE = /\b(suggest\w*|advice|advise|ideas?|thoughts|opinion|recommend\w*|options?|should (i|we))\b/i;
+
+/** A note appended to the user's message for the model, or undefined for a change request. */
+export function intentNote(intent: Intent, answerBy: number): string | undefined {
+  if (intent === "question") {
+    return `(The user asked a question. Answer it: explain, and show any change you propose as a diff or code block. Don't edit files in this reply; the user will ask if they want it applied. Answer within about ${answerBy} tool steps.)`;
+  }
+  if (intent === "analysis") {
+    return `(The user asked for an analysis. Investigate with the read and git tools and answer in writing within about ${answerBy} tool steps. Don't edit files, and don't run the build or tests unless the answer depends on it.)`;
+  }
+  return undefined;
+}

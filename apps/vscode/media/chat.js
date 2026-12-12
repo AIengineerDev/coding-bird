@@ -222,6 +222,9 @@
         setBusy(true);
         break;
       }
+      case "phase":
+        setPhase(m.phase, m.text);
+        break;
       case "step":
         // A new model call: its thinking and text go below the tool calls of the previous one.
         if (current) current.seg = null;

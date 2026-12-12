@@ -48,6 +48,11 @@ export interface AgentOptions {
    * to think less, ask for a lower level (`request.think: "medium"`) on every step instead.
    */
   thinking?: ThinkingMode;
+  /**
+   * For a question or an analysis rather than a change: after this many steps the model is told to stop exploring
+   * and answer, and a few steps later it must answer without tools. Undefined: only maxSteps applies.
+   */
+  answerBy?: number;
   signal?: AbortSignal;
   events?: AgentEvents;
 }
@@ -111,11 +116,19 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   let finalText = "";
   let hitStepLimit = false;
   const wrapUp = wrapUpStep(opts.maxSteps);
+  const answerBy = opts.answerBy !== undefined && opts.answerBy < opts.maxSteps ? opts.answerBy : undefined;
 
   for (;;) {
     step++;
-    const lastStep = step > opts.maxSteps;
-    if (tools && step === wrapUp) {
+    const forced = answerBy !== undefined && step > Math.min(opts.maxSteps, answerBy + ANSWER_GRACE);
+    const lastStep = step > opts.maxSteps || forced;
+    if (tools && answerBy !== undefined && step === answerBy + 1 && !lastStep) {
+      messages.push({
+        role: "user",
+        content: `You have used ${answerBy} tool steps on this question. Stop exploring and write your answer now from what you found; say what you could not check. Use at most ${ANSWER_GRACE - 1} more tool calls, only if the answer depends on them.`,
+      });
+    }
+    if (tools && step === wrapUp && !forced) {
       const used = step - 1;
       messages.push({
         role: "user",
@@ -123,10 +136,12 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       });
     }
     if (lastStep) {
-      hitStepLimit = true;
+      hitStepLimit = !forced;
       messages.push({
         role: "user",
-        content: `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
+        content: forced
+          ? "Answer now, without tools, with what you found, and say what you could not check."
+          : `You have used ${opts.maxSteps} tool steps, the limit for one message. Answer now with what you found, and say what you could not check.`,
       });
     }
     // History is append-only between compactions: Ollama reuses the cached prefix of the previous request,
@@ -232,6 +247,13 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         // Appended, not rewritten, so the cached prompt prefix holds.
         content = `[Same output as your earlier ${call.name} call above; nothing changed since. Use that result.]`;
         usage.dedupedResults++;
+      } else if (out.ok && call.name === "read_file") {
+        // A reread of lines already in the context (another range, or the whole file after a part), unchanged.
+        const seen = readAlreadyInContext(messages, content);
+        if (seen) {
+          content = seen;
+          usage.dedupedResults++;
+        }
       }
       messages.push({ role: "tool", content, toolCallId: call.id, toolName: call.name });
     }
@@ -242,6 +264,97 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
 }
 
 const MAX_RESENDS = 3;
+
+/** Tool steps allowed after the "answer now" note on a question before the model must answer without tools. */
+export const ANSWER_GRACE = 4;
+
+/** Tool steps a question or an analysis gets before the model is told to answer. */
+export const ANSWER_BY = 16;
+
+interface ReadResult {
+  path: string;
+  total: number;
+  lines: Map<number, string>;
+}
+
+/** Parses a read_file result ("path (N lines)" or "path, lines a-b of N", then numbered lines). */
+export function parseRead(text: string): ReadResult | undefined {
+  const nl = text.indexOf("\n");
+  if (nl < 0) return undefined;
+  const head = /^(.+?)(?: \((\d+) lines\)|, lines \d+-\d+ of (\d+))$/.exec(text.slice(0, nl));
+  if (!head) return undefined;
+  const lines = new Map<number, string>();
+  for (const l of text.slice(nl + 1).split("\n")) {
+    const m = /^ *(\d+) {2}(.*)$/.exec(l);
+    if (m) lines.set(Number(m[1]), m[2]!);
+  }
+  return { path: head[1]!, total: Number(head[2] ?? head[3]), lines };
+}
+
+/**
+ * A pointer to use instead of a read_file result whose every line is already in the context, word for word, from
+ * earlier reads of the same file that were not elided. Undefined when anything is new or changed.
+ */
+export function readAlreadyInContext(messages: ChatMessage[], text: string): string | undefined {
+  const now = parseRead(text);
+  if (!now || now.lines.size < 5) return undefined;
+  const known = new Map<number, string>();
+  // The last message is not this result yet; earlier reads only.
+  for (const m of messages) {
+    if (m.role !== "tool" || m.toolName !== "read_file") continue;
+    const r = parseRead(m.content);
+    if (!r || r.path !== now.path || r.total !== now.total) continue;
+    for (const [n, l] of r.lines) known.set(n, l);
+  }
+  for (const [n, l] of now.lines) if (known.get(n) !== l) return undefined;
+  const nums = [...now.lines.keys()];
+  return `[Lines ${Math.min(...nums)}-${Math.max(...nums)} of ${now.path} are unchanged since your earlier read_file calls above. Use those results instead of reading again.]`;
+}
+
+/**
+ * After the user stops a run: one short model call, without tools, that says what was found so far, so a stopped
+ * analysis still leaves an answer. Appends the note and the reply to `messages`. Returns the summary text.
+ */
+export async function summarizeStopped(opts: {
+  provider: Provider;
+  request: AgentOptions["request"];
+  messages: ChatMessage[];
+  changedFiles: string[];
+  signal?: AbortSignal;
+  onText?(delta: string): void;
+}): Promise<string> {
+  const { messages } = opts;
+  closeOpenToolCalls(messages);
+  const changed = opts.changedFiles.length
+    ? ` You changed these files in this conversation: ${opts.changedFiles.join(", ")}. Say which changes are done and which are incomplete, so the user can check them.`
+    : "";
+  messages.push({
+    role: "user",
+    content: `I stopped you. Don't call tools. In a few short lines, say what you found so far that answers my message, and what is still open.${changed}`,
+  });
+  let text = "";
+  for await (const d of opts.provider.chat({
+    ...opts.request,
+    messages,
+    signal: opts.signal,
+    // Enough for a short summary with some reasoning first; a stopped run should not start a long one.
+    maxTokens: 2_000,
+  })) {
+    text += d;
+    opts.onText?.(d);
+  }
+  messages.push({ role: "assistant", content: text });
+  return text;
+}
+
+/** Tool calls the run never answered (stopped mid-step) get a result, so the conversation stays well-formed. */
+export function closeOpenToolCalls(messages: ChatMessage[]): void {
+  const answered = new Set(messages.filter((m) => m.role === "tool").map((m) => m.toolCallId));
+  const last = [...messages].reverse().find((m) => m.role === "assistant");
+  for (const call of last?.toolCalls ?? []) {
+    if (!answered.has(call.id)) messages.push({ role: "tool", content: "Not run: the user stopped the task.", toolCallId: call.id, toolName: call.name });
+  }
+}
 
 /** The `think` value for one step: the requested setting, except on routine steps in adaptive mode. */
 export function stepThink(requested: ChatRequest["think"], mode: ThinkingMode, keyStep: boolean): ChatRequest["think"] {
@@ -315,6 +428,22 @@ export interface PromptContext {
   /** Tool steps allowed per message. */
   maxSteps?: number;
   date: string;
+  /** Node's process.platform where commands run, e.g. "darwin". */
+  platform?: string;
+  /** Shell run_command uses, e.g. "/bin/zsh". */
+  shell?: string;
+}
+
+/** One line on the system commands run on, with the pitfalls of that system. */
+export function systemLine(platform: string | undefined, shell: string | undefined): string | undefined {
+  if (!platform) return undefined;
+  const name = platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform === "linux" ? "Linux" : platform;
+  let line = `- System: ${name}${shell ? `, commands run in ${shell}` : ""}.`;
+  if (platform === "darwin") {
+    line +=
+      " macOS ships the BSD command-line tools, so GNU-only flags fail: no `cat -A`, `sed -i` needs `-i ''`, no `grep -P`, `readlink -f` or `date -d`. Prefer portable commands.";
+  }
+  return line;
 }
 
 export function systemPrompt(c: PromptContext): string {
@@ -325,7 +454,10 @@ export function systemPrompt(c: PromptContext): string {
 
 How to work:
 - Explore before you act. Use list_files and search to find the relevant code and read_file to read it.
-- When the user asks for a change, make it: read the file, then edit_file with exact text from it. Keep edits focused, match the surrounding style, and follow the project instructions below. Use write_file only for new files.
+- When the user asks for a change, make it: read the file, then edit_file with text copied from it. Keep edits focused, match the surrounding style, and follow the project instructions below. For several places in one file, use one edit_file call with \`edits\`. Use write_file only for new files.
+- When the user asks a question (how, why, what, "any suggestion", "how would you fix"), answer it: explain, and show the change you propose as a diff or code block. Don't edit files or run anything that changes them until the user asks you to make the change.
+- When the user asks to analyze, explain or review something, investigate with the read tools and answer in writing within about 15 tool steps. Don't run the build or tests for that unless the user asked, or the answer depends on it. End every reply with a written answer, never with only tool calls.
+- Read files with read_file and search, and inspect git with the git tools, not with cat, sed, grep or git in run_command: those need the user's approval and cost a step each. If you already read a file, use what you read; read it again only after it changed.
 - Verify your changes with the project's own scripts (lint, type-check, tests; see the package scripts below) through run_command, fix what fails, and run them again. Run them once the change is complete, not after every small edit.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Every step costs a full model turn, so batch: call several tools in one step whenever they don't depend on each other (read all the files you need, run several searches, make edits to different places), and keep steps in hand to run the checks and fix failures before you answer.` : ""}
 - Think briefly between tool calls: decide the next step and take it. Save longer reasoning for when something fails or the design is unclear.
 - The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
@@ -336,7 +468,7 @@ How to work:
       : `You are a coding agent inside VS Code, working in the user's open workspace "${c.workspaceName}". You read the project yourself with tools. Never ask the user to paste code, files or diffs, and never guess file names, paths or contents: look them up.
 
 How to work:
-- Explore before you answer. Use list_files and search to find the relevant code and read_file to read it. Read enough to be right, then stop calling tools and answer.
+- Explore before you answer. Use list_files and search to find the relevant code and read_file to read it. Read enough to be right, then stop calling tools and answer, within about 15 tool steps. If you already read a file, use what you read.
 - For a review of the branch or of changes: call git_status and git_diff first, then read the surrounding code of changed files where the diff alone is not enough. Check the changes against the project instructions below. Report concrete problems (bugs, broken conventions, missing tests, risky changes) with file:line, most important first; skip praise and restating the diff.
 - Refer to code as path:line so the user can jump to it.
 - This conversation is read-only: you can't edit files or run commands. When a change is needed, show it as a code block or diff for the user to apply.
@@ -349,9 +481,13 @@ How to work:
     env.push(
       `- Git branch: ${g.branch ?? "(detached HEAD)"}${g.upstream ? `, tracking ${g.upstream}` : ""}` +
         (g.base ? `. Base branch: ${g.base}, ${g.ahead ?? "?"} commit(s) ahead of it` : ". No base branch found") +
-        `. ${g.changes.length} uncommitted or untracked file(s).`,
+        `. ${g.changes.length} uncommitted or untracked file(s).` +
+        (g.base ? ` Use this base for branch questions; git_log and git_diff use it by default.` : "") +
+        (g.baseNote ? ` ${g.baseNote}` : ""),
     );
   } else env.push("- Not a git repository.");
+  const sys = c.canWrite ? systemLine(c.platform, c.shell) : undefined;
+  if (sys) env.push(sys);
   if (c.topLevel.length) env.push(`- Top level: ${c.topLevel.slice(0, 60).join(", ")}`);
   env.push(`- Today: ${c.date}`);
 

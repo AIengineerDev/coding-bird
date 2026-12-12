@@ -1,10 +1,11 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
 import { basename, resolve } from "node:path";
-import { runAgent, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
+import { ANSWER_BY, runAgent, summarizeStopped, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
 import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
-import { pickAgentRoot, WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
+import { classifyIntent, intentNote, type Intent } from "./agent/intent.js";
+import { editList, pickAgentRoot, WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
 import { agentThinking, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
@@ -61,6 +62,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   /** Tool calls waiting for the user's OK, by call id. */
   private readonly pending = new Map<string, (d: Decision) => void>();
   private abort: AbortController | undefined;
+  /** Set while a stopped run writes its short summary; a second Stop ends that too. */
+  private summaryAbort: AbortController | undefined;
   private models: string[] = [];
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -107,7 +110,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       case "send":
         return this.send(m.text, m.includeSelection);
       case "stop":
-        this.abort?.abort();
+        if (this.summaryAbort) this.summaryAbort.abort();
+        else this.abort?.abort();
         return;
       case "clear":
         return this.clear();
@@ -153,6 +157,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const mark = () => (firstTokenMs ??= performance.now() - started);
     const historyLength = this.history.length;
     let reply = "";
+    let messages: ChatMessage[] | undefined;
+    let tools: WorkspaceTools | undefined;
+    let request: Parameters<typeof runAgent>[0]["request"] | undefined;
 
     try {
       // The system prompt is built once per conversation and then kept, so Ollama can reuse its prompt cache.
@@ -161,17 +168,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       if (!this.conversation || (this.conversation.tools && this.conversation.writable !== writable)) {
         this.conversation = await this.startConversation(s.chatAgent, writable);
       }
-      const { tools } = this.conversation;
+      const conv = this.conversation;
+      tools = conv.tools;
+      const intent: Intent = tools ? classifyIntent(text) : "change";
       const previews = new Map<string, string>();
       const runner: ToolRunner | undefined = tools && {
         specs: tools.specs,
-        run: (name, args, signal, id) => this.runTool(tools, name, args, signal, id ?? name, previews),
+        run: (name, args, signal, id) => this.runTool(conv.tools!, name, args, signal, id ?? name, previews, intent),
       };
       const selection = includeSelection ? currentSelection() : undefined;
       const editor = tools ? activeFile(tools) : undefined;
       let content = text;
       if (selection) content += `\n\nSelected code from ${selection.file}, ${selection.lines}:\n\`\`\`${selection.language}\n${selection.code}\n\`\`\``;
       if (editor) content += `\n\n(Open in the editor: ${editor})`;
+      const note = tools ? intentNote(intent, ANSWER_BY) : undefined;
+      if (note) content += `\n\n${note}`;
       post({
         type: "user",
         text,
@@ -180,14 +191,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       this.history.push({ role: "user", content });
       post({ type: "start", model: s.chatModel, workspace: this.conversation.label });
 
-      const messages: ChatMessage[] = [{ role: "system", content: this.conversation.system }, ...this.history];
+      messages = [{ role: "system", content: this.conversation.system }, ...this.history];
       const thinking = agentThinking(s);
+      request = { model: s.chatModel, contextTokens: s.chatContextTokens, think: thinking.think, keepAlive: s.chatKeepAlive };
+      log.info(`Agent message read as ${intent}.`);
       const result = await runAgent({
         provider: await this.session.getProvider(),
-        request: { model: s.chatModel, contextTokens: s.chatContextTokens, think: thinking.think, keepAlive: s.chatKeepAlive },
+        request,
         messages,
         tools: runner,
         maxSteps: s.chatMaxSteps,
+        answerBy: intent === "change" ? undefined : ANSWER_BY,
         thinking: thinking.mode,
         signal: ac.signal,
         events: {
@@ -242,8 +256,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
     } catch (err) {
       const aborted = (err instanceof ProviderError && err.code === "aborted") || ac.signal.aborted;
-      // Keep the question and a stub reply so the conversation still makes sense; drop both if nothing came back.
-      if (reply || aborted) {
+      const summary = aborted && messages && request && tools ? await this.summarizeAfterStop(messages, request, tools, post) : undefined;
+      if (summary !== undefined && messages) {
+        // Keep what the run found (tool results and the summary), so a follow-up builds on it instead of starting over.
+        this.history = messages.slice(1);
+      } else if (reply || aborted) {
+        // Keep the question and a stub reply so the conversation still makes sense; drop both if nothing came back.
         this.history = this.history.slice(0, historyLength + 1);
         this.history.push({ role: "assistant", content: reply || "(stopped)" });
       } else this.history = this.history.slice(0, historyLength);
@@ -261,6 +279,48 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     }
   }
 
+  /**
+   * After Stop: if the run got far enough to have found something, ask the model for a short summary of it without
+   * tools, shown in the same reply. Returns the summary, or undefined when there was nothing to summarize or it
+   * failed or was stopped too.
+   */
+  private async summarizeAfterStop(
+    messages: ChatMessage[],
+    request: Parameters<typeof runAgent>[0]["request"],
+    tools: WorkspaceTools,
+    post: (msg: unknown) => void,
+  ): Promise<string | undefined> {
+    const found = messages.filter((m) => m.role === "tool").length - this.history.filter((m) => m.role === "tool").length;
+    const changedFiles = [...tools.edited.keys(), ...[...tools.created].filter((f) => !tools.edited.has(f))];
+    if (found < 2 && changedFiles.length === 0) return undefined;
+    const ac = new AbortController();
+    this.summaryAbort = ac;
+    post({ type: "step" });
+    post({ type: "phase", phase: "write", text: "Stopped. Summarizing what was found" });
+    try {
+      let started = false;
+      const text = await summarizeStopped({
+        provider: await this.session.getProvider(),
+        request,
+        messages,
+        changedFiles,
+        signal: ac.signal,
+        onText: (delta) => {
+          if (!started) post({ type: "delta", delta: "**Stopped. What I found so far:**\n\n" });
+          started = true;
+          post({ type: "delta", delta });
+        },
+      });
+      return text.trim() ? text : undefined;
+    } catch (err) {
+      if (!ac.signal.aborted) log.warn(`Summary after stop failed: ${describe(err)}`);
+      return undefined;
+    } finally {
+      this.summaryAbort = undefined;
+      if (changedFiles.length) post({ type: "notice", text: `Files changed before you stopped: ${changedFiles.join(", ")}. Check them with git diff.` });
+    }
+  }
+
   /** Runs one tool call, first asking the user when the permission mode says so. */
   private async runTool(
     tools: WorkspaceTools,
@@ -269,8 +329,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     signal: AbortSignal | undefined,
     id: string,
     previews: Map<string, string>,
+    intent: Intent,
   ): Promise<ToolOutput> {
     const kind = approvalKind(name);
+    if (kind === "edit" && intent !== "change" && tools.canWrite) {
+      // A question or an analysis: the model proposes, the user decides. Not shown to the user as an approval.
+      return {
+        ok: false,
+        text: "Not applied: the user asked a question, not for a change. Answer it and show the change you propose as a diff; the user will ask you to apply it.",
+        summary: "not applied: answer first",
+      };
+    }
     if (kind && tools.canWrite) {
       let preview: { title: string; body: string };
       try {
@@ -299,8 +368,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private async preview(tools: WorkspaceTools, name: string, args: Record<string, unknown>): Promise<{ title: string; body: string }> {
     const text = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : "");
     if (name === "edit_file") {
-      const plan = await tools.planEdit(text("path"), text("old_text"), text("new_text"));
-      return { title: `Edit ${plan.rel}`, body: editPreview(text("old_text"), text("new_text")) };
+      const edits = editList(args);
+      const plan = await tools.planEdits(text("path"), edits);
+      const body = edits.map((e) => editPreview(e.oldText, e.newText)).join("\n…\n");
+      return { title: `Edit ${plan.rel}${edits.length > 1 ? ` (${edits.length} places)` : ""}`, body };
     }
     if (name === "write_file") {
       const plan = await tools.planWrite(text("path"));
@@ -375,6 +446,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       canWrite: writable,
       maxSteps: this.session.settings.chatMaxSteps,
       date: new Date().toISOString().slice(0, 10),
+      platform: process.platform,
+      shell: process.env.SHELL || "/bin/sh",
     });
     log.info(
       `Agent workspace ${name}${name !== folder.name ? ` (repository inside the open folder; others: ${picked.otherRepos.join(", ") || "none"})` : ""}: ${files.length} files, ${git?.branch ?? "no git"}, instructions: ${standards.instructions.map((f) => f.path).join(", ") || "none"}; system prompt ${system.length} chars`,

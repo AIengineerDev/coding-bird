@@ -180,15 +180,24 @@ export const WRITE_TOOL_SPECS: ToolSpec[] = [
   {
     name: "edit_file",
     description:
-      "Replace old_text with new_text in a file. old_text must match the file exactly (indentation included, without the line numbers read_file adds) and occur exactly once. Keep both short: old_text is the smallest snippet that is unique, usually 1 to 5 lines, and new_text only what replaces it; don't repeat unchanged lines around the change. Make separate edits for separate places. Read the file first.",
+      "Replace old_text with new_text in a file. Copy old_text from read_file output (without the line numbers); it must occur exactly once. Whole lines that differ only in indentation or spacing still match, and new_text is then re-indented to the file's. Keep both short: old_text is the smallest unique snippet, usually 1 to 5 lines, and new_text only what replaces it. For several places in one file, pass `edits` instead: they apply in order and all or nothing, so the file is never left half changed. The result shows the edited lines, so you don't need to read the file again. Read the file first.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "File path relative to the workspace root." },
-        old_text: { type: "string", description: "Exact text to replace: the fewest lines that make it unique." },
+        old_text: { type: "string", description: "Text to replace: the fewest lines that make it unique." },
         new_text: { type: "string", description: "Replacement text." },
+        edits: {
+          type: "array",
+          description: "Several replacements in this file, instead of old_text and new_text. All apply or none does.",
+          items: {
+            type: "object",
+            properties: { old_text: { type: "string" }, new_text: { type: "string" } },
+            required: ["old_text", "new_text"],
+          },
+        },
       },
-      required: ["path", "old_text", "new_text"],
+      required: ["path"],
     },
   },
   {
@@ -231,6 +240,8 @@ export interface GitInfo {
   upstream: string | undefined;
   /** Lines of `git status --porcelain`. */
   changes: string[];
+  /** Set when the local and remote copies of the base branch disagree, saying which one is used. */
+  baseNote?: string;
 }
 
 export class WorkspaceTools {
@@ -278,7 +289,7 @@ export class WorkspaceTools {
         case "write_file":
         case "run_command":
           if (!this.canWrite) return fail(`${name} is not available: this conversation is read-only.`);
-          if (name === "edit_file") return await this.editFile(req(args.path, "path"), raw(args.old_text, "old_text"), raw(args.new_text, "new_text"));
+          if (name === "edit_file") return await this.editFile(req(args.path, "path"), editList(args));
           if (name === "write_file") return await this.writeFile(req(args.path, "path"), raw(args.content, "content"));
           return await this.runCommand(req(args.command, "command"), int(args.timeout_seconds), signal);
         default:
@@ -315,7 +326,11 @@ export class WorkspaceTools {
       const re = globToRegExp(pattern);
       files = files.filter((f) => re.test(pattern.includes("/") ? f.slice(prefix.length) : basename(f)) || re.test(f));
     }
-    if (files.length === 0) return { ok: true, text: "No files match.", summary: "no files" };
+    if (files.length === 0) {
+      const missing = dir && !(await stat(join(this.root, dir)).catch(() => undefined));
+      if (missing) return fail(`The folder ${dir} does not exist.${await this.similarPaths(dir)}`);
+      return { ok: true, text: "No files match.", summary: "no files" };
+    }
     const summary = `${files.length} file${files.length === 1 ? "" : "s"}`;
     if (files.length <= MAX_LIST) return { ok: true, text: files.join("\n"), summary };
 
@@ -339,7 +354,7 @@ export class WorkspaceTools {
     const rel = this.rel(abs);
     if (isSensitive(rel)) return fail(`${rel} may hold secrets, so it is not readable through this tool.`);
     const info = await stat(abs).catch(() => undefined);
-    if (!info) return fail(`${rel} does not exist. Use list_files or search to find the right path.`);
+    if (!info) return fail(`${rel} does not exist.${await this.similarPaths(rel)}`);
     if (info.isDirectory()) return fail(`${rel} is a folder. Use list_files with path "${rel}".`);
     if (info.size > MAX_FILE_BYTES) return fail(`${rel} is ${Math.round(info.size / 1e6)} MB, too big to read. Use search instead.`);
     const open = this.access.openText?.(abs);
@@ -425,44 +440,90 @@ export class WorkspaceTools {
   }
 
   /** Checks an edit without making it: the new text, or an error. Used for the approval preview too. */
-  async planEdit(path: string, oldText: string, newText: string): Promise<{ abs: string; rel: string; before: string; after: string }> {
+  async planEdit(path: string, oldText: string, newText: string): Promise<EditPlan> {
+    return this.planEdits(path, [{ oldText, newText }]);
+  }
+
+  /**
+   * Checks a list of edits to one file without making them. They apply in order to the text the previous one left,
+   * and either all apply or none does, so a failed edit never leaves the file half changed.
+   */
+  async planEdits(path: string, edits: TextEdit[]): Promise<EditPlan> {
     const abs = await this.resolve(path);
     const rel = this.rel(abs);
     if (isSensitive(rel)) throw new Error(`${rel} may hold secrets, so it can't be edited through this tool.`);
     const before = await this.currentText(abs);
-    if (before === undefined) throw new Error(`${rel} does not exist. Use write_file to create it.`);
-    if (oldText === "") throw new Error("old_text is empty. Use write_file to replace a whole file.");
-    let count = before.split(oldText).length - 1;
-    let from = oldText;
-    let to = newText;
-    if (count === 0 && before.includes("\r\n") && !oldText.includes("\r\n")) {
-      // The model writes \n; the file uses \r\n.
-      from = oldText.replace(/\n/g, "\r\n");
-      to = newText.replace(/\n/g, "\r\n");
-      count = before.split(from).length - 1;
+    if (before === undefined) throw new Error(`${rel} does not exist. Use write_file to create it.${await this.similarPaths(rel)}`);
+    if (edits.length === 0) throw new Error("No edit given: pass old_text and new_text, or edits.");
+    let text = before;
+    const notes: string[] = [];
+    const lines: number[] = [];
+    for (let i = 0; i < edits.length; i++) {
+      try {
+        const r = applyEdit(text, edits[i]!.oldText, edits[i]!.newText);
+        text = r.text;
+        lines.push(r.line);
+        if (r.note) notes.push(edits.length > 1 ? `Edit ${i + 1}: ${r.note}` : r.note);
+      } catch (err) {
+        const which = edits.length > 1 ? `Edit ${i + 1} of ${edits.length} failed: ` : "";
+        const none = edits.length > 1 ? " None of the edits were applied; the file is unchanged." : "";
+        const earlier = this.edited.get(rel);
+        const changed = earlier
+          ? ` Note: ${earlier} earlier edit(s) to ${rel} in this chat were applied, so the file is not what you first read.`
+          : "";
+        throw new Error(`${which}${(err as Error).message.replace("{file}", rel)}${none}${changed}`);
+      }
     }
-    if (count === 0) {
-      const norm = (t: string) => t.replace(/\s+/g, " ").trim();
-      const first = norm(oldText.split("\n").find((l) => l.trim()) ?? "");
-      const hit = first ? before.split("\n").findIndex((l) => norm(l) === first) : -1;
-      const hint =
-        hit >= 0
-          ? ` Its first line matches line ${hit + 1} apart from whitespace: copy the exact indentation from read_file, without the line numbers.`
-          : " Read the file again: it may have changed.";
-      throw new Error(`old_text was not found in ${rel}.${hint}`);
-    }
-    if (count > 1) throw new Error(`old_text occurs ${count} times in ${rel}. Include more surrounding lines so it occurs once.`);
-    const at = before.indexOf(from);
-    return { abs, rel, before, after: before.slice(0, at) + to + before.slice(at + from.length) };
+    return { abs, rel, before, after: text, notes, lines };
   }
 
-  private async editFile(path: string, oldText: string, newText: string): Promise<ToolOutput> {
-    const plan = await this.planEdit(path, oldText, newText);
+  private async editFile(path: string, edits: TextEdit[]): Promise<ToolOutput> {
+    const plan = await this.planEdits(path, edits);
     await this.access.write(plan.abs, plan.after);
     this.fileCache = undefined;
-    const removed = oldText.split("\n").length;
-    const added = newText.split("\n").length;
-    return { ok: true, text: `Edited ${plan.rel}: replaced ${removed} line(s) with ${added}.`, summary: `-${removed} +${added} lines` };
+    this.edited.set(plan.rel, (this.edited.get(plan.rel) ?? 0) + edits.length);
+    const removed = edits.reduce((n, e) => n + e.oldText.split("\n").length, 0);
+    const added = edits.reduce((n, e) => n + (e.newText === "" ? 0 : e.newText.split("\n").length), 0);
+    // Show the edited lines as they are now, so the model can check the result without reading the file again.
+    const after = plan.after.split("\n");
+    const shown = plan.lines
+      .map((line, i) => {
+        const span = edits[i]!.newText.split("\n").length;
+        const from = Math.max(1, line - 2);
+        const to = Math.min(after.length, line + span + 1);
+        const w = String(to).length;
+        return after
+          .slice(from - 1, to)
+          .map((l, k) => `${String(from + k).padStart(w)}  ${l}`)
+          .join("\n");
+      })
+      .join("\n…\n");
+    const what = edits.length > 1 ? `${edits.length} edits` : `replaced ${removed} line(s) with ${added}`;
+    const notes = plan.notes.length ? `\n${plan.notes.join("\n")}` : "";
+    return {
+      ok: true,
+      text: `Edited ${plan.rel}: ${what}.${notes}\nThe file now reads:\n${this.clip(shown)}`,
+      summary: `-${removed} +${added} lines${plan.notes.length ? " (whitespace adjusted)" : ""}`,
+    };
+  }
+
+  /** Files edited in this conversation, with how many edits each got. */
+  readonly edited = new Map<string, number>();
+
+  /** " Did you mean: a, b?" for a path that does not exist, from files with the same or a similar name. */
+  async similarPaths(rel: string): Promise<string> {
+    const files = await this.files().catch(() => [] as string[]);
+    const name = basename(rel).toLowerCase();
+    const stem = name.replace(/\.[^.]+$/, "");
+    let hits = files.filter((f) => basename(f).toLowerCase() === name);
+    if (hits.length === 0 && stem.length >= 4) hits = files.filter((f) => basename(f).toLowerCase().includes(stem));
+    if (hits.length === 0) {
+      const dir = dirname(rel);
+      const inDir = dir === "." ? [] : files.filter((f) => f.startsWith(`${dir}/`) && !f.slice(dir.length + 1).includes("/"));
+      if (inDir.length) return ` Files in ${dir}: ${inDir.slice(0, 12).join(", ")}${inDir.length > 12 ? ", …" : ""}.`;
+      return " Use list_files or search to find the right path; don't guess paths.";
+    }
+    return ` Did you mean: ${hits.slice(0, 5).join(", ")}${hits.length > 5 ? ` (${hits.length - 5} more)` : ""}?`;
   }
 
   /** Checks a whole-file write without making it. */
@@ -540,7 +601,10 @@ export class WorkspaceTools {
         this.fileCache = undefined;
         const secs = ((Date.now() - started) / 1000).toFixed(1);
         const status = error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
-        const body = headTail(dropNoise(stripAnsi(out)).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
+        let body = headTail(dropNoise(stripAnsi(out)).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
+        if (code !== 0 && process.platform === "darwin" && /illegal option|invalid option|unrecognized option|unknown option/i.test(out)) {
+          body += "\n[This is macOS: sed, grep, cat, find, date and xargs are the BSD versions, so GNU-only flags fail. Use portable flags, or the read_file and search tools.]";
+        }
         done({
           ok: !error && !killedBy && code === 0,
           text: `$ ${command}\n${status} (${secs} s)\n${body || "(no output)"}`,
@@ -569,37 +633,49 @@ export class WorkspaceTools {
     const quiet = (args: string[]) => this.git(args, 10_000).then((o) => o.trim()).catch(() => "");
     const branch = (await quiet(["symbolic-ref", "--quiet", "--short", "HEAD"])) || undefined;
     const upstream = (await quiet(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])) || undefined;
-    const base = await this.detectBase(branch);
-    const mergeBase = base ? (await quiet(["merge-base", "HEAD", base])) || undefined : undefined;
-    const aheadText = mergeBase ? await quiet(["rev-list", "--count", `${mergeBase}..HEAD`]) : "";
+    const { base, mergeBase, ahead, note } = await this.detectBase(branch);
     const status = await quiet(["status", "--porcelain=v1", "--untracked-files=all"]);
-    return {
-      branch,
-      upstream,
-      base,
-      mergeBase,
-      ahead: aheadText ? Number(aheadText) : undefined,
-      changes: status ? status.split("\n") : [],
-    };
+    return { branch, upstream, base, mergeBase, ahead, baseNote: note, changes: status ? status.split("\n") : [] };
   }
 
-  /** The branch this one most likely started from: the remote's default branch, else main/master/develop. */
-  private async detectBase(branch: string | undefined): Promise<string | undefined> {
+  /**
+   * The branch this one most likely started from: the default branch (origin/HEAD, else main, master, develop).
+   * Its local and remote copies can be far apart (a stale origin/main, or a local main that was never pulled), so
+   * when both exist the one nearer to HEAD wins, and the note says how far the other one is. Every git tool uses
+   * this one base, so commit counts and diffs agree.
+   */
+  private async detectBase(
+    branch: string | undefined,
+  ): Promise<{ base?: string; mergeBase?: string; ahead?: number; note?: string }> {
+    const quiet = (args: string[]) => this.git(args, 10_000).then((o) => o.trim()).catch(() => "");
     const exists = (ref: string) =>
       this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], 5_000).then(
         () => true,
         () => false,
       );
-    const remoteHead = await this.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], 5_000)
-      .then((o) => o.trim())
-      .catch(() => "");
-    const candidates = [remoteHead, "origin/main", "origin/master", "main", "master", "origin/develop", "develop"].filter(Boolean);
-    for (const c of candidates) {
-      // On the default branch itself, compare against its remote copy (unpushed work) rather than itself.
-      if (c === branch) continue;
-      if (await exists(c)) return c;
+    const remoteHead = await quiet(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+    const names = [...new Set([remoteHead.replace(/^origin\//, ""), "main", "master", "develop"].filter(Boolean))];
+    for (const name of names) {
+      const copies: { ref: string; mergeBase: string; ahead: number }[] = [];
+      for (const ref of [`origin/${name}`, name]) {
+        // On the default branch itself, compare against its remote copy (unpushed work) rather than itself.
+        if (ref === branch || !(await exists(ref))) continue;
+        const mergeBase = await quiet(["merge-base", "HEAD", ref]);
+        const ahead = mergeBase ? Number((await quiet(["rev-list", "--count", `${mergeBase}..HEAD`])) || NaN) : NaN;
+        copies.push({ ref, mergeBase, ahead });
+      }
+      if (copies.length === 0) continue;
+      // Nearest first; the remote copy wins a tie.
+      const ranked = [...copies].sort((a, b) => (Number.isNaN(a.ahead) ? 1 : Number.isNaN(b.ahead) ? -1 : a.ahead - b.ahead));
+      const pick = ranked[0]!;
+      const other = ranked[1];
+      let note: string | undefined;
+      if (other && other.ahead !== pick.ahead && !Number.isNaN(other.ahead)) {
+        note = `${pick.ref} and ${other.ref} differ: this branch is ${pick.ahead} commit(s) ahead of ${pick.ref} but ${other.ahead} ahead of ${other.ref}, so ${other.ref} is out of date or has diverged. The git tools compare against ${pick.ref}.`;
+      }
+      return { base: pick.ref, mergeBase: pick.mergeBase || undefined, ahead: Number.isNaN(pick.ahead) ? undefined : pick.ahead, note };
     }
-    return undefined;
+    return {};
   }
 
   private async gitStatus(): Promise<ToolOutput> {
@@ -611,6 +687,7 @@ export class WorkspaceTools {
         ? `Base: ${info.base}; this branch has ${info.ahead ?? "?"} commit(s) the base does not (merge base ${info.mergeBase?.slice(0, 10) ?? "unknown"})`
         : "Base: none found (no main, master or origin/HEAD)",
     ];
+    if (info.baseNote) lines.push(info.baseNote);
     if (info.changes.length === 0) lines.push("Working tree clean.");
     else lines.push(`Uncommitted changes (XY path; ?? = untracked):`, ...info.changes.slice(0, 300));
     if (info.changes.length > 300) lines.push(`… ${info.changes.length - 300} more`);
@@ -633,6 +710,9 @@ export class WorkspaceTools {
       if (!mb) return fail(`Can't find where this branch split from ${target}.`);
       from = mb;
       label = `changes on this branch since it left ${target} (merge base ${mb.slice(0, 10)}), including uncommitted changes`;
+      if (!base && info?.ahead !== undefined) label += `; ${info.ahead} commit(s)`;
+      if (base) label += await this.baseHint(base);
+      else if (info?.baseNote) label += `\n${info.baseNote}`;
     }
     const stat = await this.git(["diff", "--stat=120", from, ...spec]);
     const untracked = (await this.git(["ls-files", "--others", "--exclude-standard", ...spec], 10_000).catch(() => ""))
@@ -665,11 +745,12 @@ export class WorkspaceTools {
     if (!(await this.inGit())) return fail("This workspace is not a git repository.");
     let rev = range ? checkRef(range) : undefined;
     let label = range ?? "";
+    if (rev?.includes("..")) label += await this.baseHint(rev.split(/\.\.\.?/)[0]!);
     if (!rev) {
       const info = await this.gitInfo();
       if (info?.mergeBase && info.ahead) {
         rev = `${info.mergeBase}..HEAD`;
-        label = `commits on this branch since it left ${info.base}`;
+        label = `the ${info.ahead} commit(s) on this branch since it left ${info.base}${cutNote(info.ahead, maxCount)}`;
       } else {
         rev = "HEAD";
         label = "recent commits";
@@ -684,6 +765,13 @@ export class WorkspaceTools {
       text: lines.length ? this.clip(`${label}:\n${out.trim()}`) : `No commits in ${label}.`,
       summary: `${lines.length} commit${lines.length === 1 ? "" : "s"}`,
     };
+  }
+
+  /** A note when the model compares against something other than the detected base, so numbers don't get mixed up. */
+  private async baseHint(given: string): Promise<string> {
+    const info = await this.gitInfo();
+    if (!info?.base || !given || given === info.base || given === "HEAD" || /^HEAD[~^]/.test(given)) return "";
+    return ` (note: this branch's base is ${info.base}, which it is ${info.ahead ?? "?"} commit(s) ahead of; git_log and git_diff without range or base use that)`;
   }
 
   private async gitShow(commit: string, path?: string): Promise<ToolOutput> {
@@ -745,6 +833,12 @@ export class WorkspaceTools {
   }
 }
 
+/** ", showing the first M" when a log is cut short. */
+function cutNote(total: number, maxCount: number | undefined): string {
+  const shown = Math.min(Math.max(maxCount ?? 30, 1), 200);
+  return total > shown ? `, showing the newest ${shown}` : "";
+}
+
 function fail(text: string): ToolOutput {
   return { ok: false, text: `Error: ${text}`, summary: text.length > 80 ? `${text.slice(0, 77)}…` : text };
 }
@@ -757,6 +851,17 @@ function req(v: unknown, name: string): string {
   const s = str(v);
   if (!s) throw new Error(`The ${name} argument is required.`);
   return s;
+}
+
+/** The edits of an edit_file call: `edits`, else old_text and new_text. */
+export function editList(args: Record<string, unknown>): TextEdit[] {
+  if (Array.isArray(args.edits) && args.edits.length) {
+    return args.edits.map((e, i) => {
+      const o = (e ?? {}) as Record<string, unknown>;
+      return { oldText: raw(o.old_text, `edits[${i}].old_text`), newText: raw(o.new_text, `edits[${i}].new_text`) };
+    });
+  }
+  return [{ oldText: raw(args.old_text, "old_text"), newText: raw(args.new_text, "new_text") }];
 }
 
 /** A string argument that may be empty (e.g. new_text when deleting). */
@@ -961,4 +1066,132 @@ export async function pickAgentRoot(folder: string, opts: { gitPath?: string; pr
     root: chosen.path,
     otherRepos: repos.filter((r) => r !== chosen).map((r) => relative(probe.root, r.path).split(sep).join("/")),
   };
+}
+
+// ---------- applying edits ----------
+
+export interface TextEdit {
+  oldText: string;
+  newText: string;
+}
+
+export interface EditPlan {
+  abs: string;
+  rel: string;
+  before: string;
+  after: string;
+  /** How an edit was matched when it was not word for word, e.g. "matched ignoring whitespace". */
+  notes: string[];
+  /** First line of each edit in the new text, from 1. */
+  lines: number[];
+}
+
+/**
+ * Applies one replacement to a text. Exact match first. If that fails, matches whole lines while ignoring
+ * differences in indentation and spacing (models often get tabs, indent width or trailing spaces wrong), and
+ * re-indents new_text to the file's indentation. Throws with a hint when old_text is missing or not unique;
+ * the message has "{file}" where the caller puts the file name.
+ */
+export function applyEdit(text: string, oldText: string, newText: string): { text: string; line: number; note?: string } {
+  if (oldText === "") throw new Error("old_text is empty. Use write_file to replace a whole file.");
+  const crlf = text.includes("\r\n");
+  let from = oldText;
+  let to = newText;
+  if (crlf && !oldText.includes("\r\n")) {
+    // The model writes \n; the file uses \r\n.
+    from = oldText.replace(/\n/g, "\r\n");
+    to = newText.replace(/\n/g, "\r\n");
+  }
+  const count = text.split(from).length - 1;
+  if (count > 1) throw new Error(`old_text occurs ${count} times in {file}. Include more surrounding lines so it occurs once.`);
+  const exact = () => {
+    const at = text.indexOf(from);
+    return { text: text.slice(0, at) + to + text.slice(at + from.length), line: text.slice(0, at).split("\n").length };
+  };
+  if (count === 1) {
+    // "  x();" also occurs inside "    x();". When old_text was meant as whole lines with less indentation than the
+    // file has, a plain replace would leave new_text's later lines under-indented, so match the lines instead.
+    const at = text.indexOf(from);
+    const lineStart = text.lastIndexOf("\n", at - 1) + 1;
+    const lineEnd = text.indexOf("\n", at + from.length);
+    const before = text.slice(lineStart, at);
+    const after = text.slice(at + from.length, lineEnd < 0 ? text.length : lineEnd);
+    const wholeLines = before !== "" && !before.trim() && !after.trim() && (/^[ \t]/.test(oldText) || oldText.includes("\n") || newText.includes("\n"));
+    if (!wholeLines) return exact();
+  }
+
+  // Whitespace-tolerant match on whole lines.
+  const eol = crlf ? "\r\n" : "\n";
+  const fileLines = text.split("\n").map((l) => l.replace(/\r$/, ""));
+  let oldLines = oldText.replace(/\r\n/g, "\n").split("\n");
+  let newLines = newText.replace(/\r\n/g, "\n").split("\n");
+  // Blank lines at the ends of old_text carry no meaning for the match.
+  while (oldLines.length > 1 && oldLines[0]!.trim() === "") oldLines = oldLines.slice(1);
+  let trailing = 0;
+  while (oldLines.length > 1 && oldLines.at(-1)!.trim() === "") {
+    oldLines = oldLines.slice(0, -1);
+    trailing++;
+  }
+  if (trailing && newLines.length > 1 && newLines.at(-1)!.trim() === "") newLines = newLines.slice(0, -1);
+  const norm = (l: string) => l.replace(/\s+/g, " ").trim();
+  const want = oldLines.map(norm);
+  const hits: number[] = [];
+  for (let i = 0; i + want.length <= fileLines.length; i++) {
+    let ok = true;
+    for (let k = 0; k < want.length && ok; k++) ok = norm(fileLines[i + k]!) === want[k];
+    if (ok) hits.push(i);
+  }
+  if (hits.length !== 1 && count === 1) return exact();
+  if (hits.length > 1) {
+    throw new Error(
+      `old_text occurs ${hits.length} times in {file} (ignoring whitespace), at lines ${hits.map((h) => h + 1).join(", ")}. Include more surrounding lines so it occurs once.`,
+    );
+  }
+  if (hits.length === 0) throw new Error(`old_text was not found in {file}.${missHint(fileLines, oldLines)}`);
+
+  const at = hits[0]!;
+  const matched = fileLines.slice(at, at + oldLines.length);
+  // Map the model's indentation to the file's, line by line, then re-indent new_text with it.
+  const indent = (l: string) => /^[ \t]*/.exec(l)![0];
+  const map = new Map<string, string>();
+  oldLines.forEach((l, k) => {
+    if (l.trim() && !map.has(indent(l))) map.set(indent(l), indent(matched[k]!));
+  });
+  const keys = [...map.keys()].sort((a, b) => b.length - a.length);
+  const reindent = (l: string) => {
+    if (!l.trim()) return "";
+    const ind = indent(l);
+    const exact = map.get(ind);
+    if (exact !== undefined) return exact + l.slice(ind.length);
+    const key = keys.find((k) => k && ind.startsWith(k));
+    if (key !== undefined) return map.get(key)! + ind.slice(key.length) + l.slice(ind.length);
+    return l;
+  };
+  const replacement = newText === "" ? [] : newLines.map(reindent);
+  const out = [...fileLines.slice(0, at), ...replacement, ...fileLines.slice(at + oldLines.length)];
+  return {
+    text: out.join(eol),
+    line: at + 1,
+    note: `old_text matched lines ${at + 1}-${at + oldLines.length} ignoring whitespace; new_text was re-indented to match the file.`,
+  };
+}
+
+/** Where the closest match for old_text is, with the file's exact lines there so the next try can copy them. */
+function missHint(fileLines: string[], oldLines: string[]): string {
+  const norm = (l: string) => l.replace(/\s+/g, " ").trim();
+  const first = norm(oldLines.find((l) => l.trim()) ?? "");
+  const hit = first ? fileLines.findIndex((l) => norm(l) === first) : -1;
+  if (hit < 0) return " Read the file again: it may have changed, or the text is not there.";
+  // Find the first line that differs, to say where the snippet stops matching.
+  const start = oldLines.findIndex((l) => l.trim());
+  let k = 0;
+  while (start + k < oldLines.length && hit + k < fileLines.length && norm(oldLines[start + k]!) === norm(fileLines[hit + k]!)) k++;
+  const from = hit;
+  const to = Math.min(fileLines.length, hit + k + 1);
+  const w = String(to).length;
+  const shown = fileLines
+    .slice(from, to)
+    .map((l, i) => `${String(from + i + 1).padStart(w)}  ${l}`)
+    .join("\n");
+  return ` Its first line matches line ${hit + 1}, but line ${hit + k + 1} differs from your line ${start + k + 1} ("${shorten(oldLines[start + k]?.trim() ?? "", 120)}"). The file there reads:\n${shown}\nCopy old_text from these lines.`;
 }

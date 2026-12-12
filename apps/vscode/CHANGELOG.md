@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Edits no longer fail on indentation: whole lines that differ only in tabs, indent width or trailing spaces still match, and the new text is re-indented to the file's. A failed edit shows the file's exact lines at that spot.
+- `edit_file` takes several edits to one file at once, all or nothing, so a file is never left half changed. Its result shows the edited lines, and a later failed edit says which earlier edits already changed the file.
+- Questions ("how would you fix this?") get an answer and a proposed diff instead of edits. Analyses and reviews are asked to answer in writing within about 15 tool steps, and must answer a few steps later.
+- Stop now leaves a short summary of what the run found, plus the files it changed, and keeps the run's findings in the conversation for the next message. Press Stop again to skip the summary.
+- The model is told the OS and shell. On macOS it is warned off GNU-only flags (`cat -A`, `sed -i` without `''`), and a failing command with a bad option gets the same hint.
+- Fewer wasted steps: a wrong path suggests files with the same name, and rereading lines that are already in the conversation, unchanged, points to the earlier read.
+- One git base for every tool: when `main` and `origin/main` disagree, the nearer one is used, and git_status and the prompt say how far the other is.
+
 ## 0.1.0 (2026-12-11)
 
 First public release.
