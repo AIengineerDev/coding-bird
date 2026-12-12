@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentThinking, apiKeySecretName, readSettings } from "../../src/config.js";
+import { agentThinking, apiKeySecretName, defaultChatModel, readSettings } from "../../src/config.js";
 
 const reader = (values: Record<string, unknown>) => ({ get: <T>(k: string) => values[k] as T | undefined });
 
@@ -8,7 +8,7 @@ describe("readSettings", () => {
     expect(readSettings(reader({}))).toEqual({
       provider: "ollama",
       endpoint: "http://127.0.0.1:11434",
-      chatModel: "gpt-oss:20b",
+      chatModel: "",
       chatModelFromProfile: false,
       chatContextTokens: 32768,
       chatThink: true,
@@ -45,7 +45,7 @@ describe("readSettings", () => {
     expect(s.provider).toBe("ollama");
     expect(s.endpoint).toBe("http://box:11434");
     expect(s.timeoutMs).toBe(5_000);
-    expect(s.chatModel).toBe("gpt-oss:20b");
+    expect(s.chatModel).toBe("");
   });
 
   it("uses the hardware profile's chat model unless the user set one", () => {
@@ -66,5 +66,14 @@ describe("readSettings", () => {
 
   it("keys API keys per endpoint", () => {
     expect(apiKeySecretName("https://a/v1")).not.toBe(apiKeySecretName("https://b/v1"));
+  });
+});
+
+describe("automatic model scope", () => {
+  it("uses defaults only for local, bounded-context Ollama", () => {
+    expect(defaultChatModel(reader({}), "gpt-oss:20b")).toBe("gpt-oss:20b");
+    for (const values of [{ endpoint: "https://team.example:11434" }, { provider: "openai" }, { "chat.contextTokens": 65536 }]) {
+      expect(defaultChatModel(reader(values), "nemotron-3.5-super:120b")).toBeUndefined();
+    }
   });
 });

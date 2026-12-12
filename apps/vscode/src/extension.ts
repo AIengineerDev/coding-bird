@@ -2,7 +2,7 @@ import { getModel, pickProfile } from "@nct/manifest";
 import { hasModel } from "@nct/providers";
 import * as vscode from "vscode";
 import { CHAT_VIEW_ID, ChatViewProvider } from "./chat.js";
-import { apiKeySecretName, SECTION } from "./config.js";
+import { apiKeySecretName, defaultChatModel, SECTION } from "./config.js";
 import { detectHardware } from "./hardware.js";
 import { initLogger, log } from "./logger.js";
 import { LEGACY_SECTION, migrateLegacySettings, type Scope, type ScopedConfig } from "./migrate.js";
@@ -34,8 +34,7 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
 
   // The profile's model is the default only for Ollama, whose model names the manifest knows.
   const session = new Session(context.secrets, () => {
-    const provider = vscode.workspace.getConfiguration(SECTION).get<string>("provider") ?? "ollama";
-    return { chatModel: provider === "ollama" ? profileChat?.sources.ollama : undefined };
+    return { chatModel: defaultChatModel(vscode.workspace.getConfiguration(SECTION), profileChat?.sources.ollama) };
   });
   context.subscriptions.push(session);
 
@@ -44,7 +43,7 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
   const renderStatus = (state: "idle" | "busy" | "error" = "idle", detail?: string) => {
     const s = session.settings;
     const icon = state === "busy" ? "$(loading~spin)" : state === "error" ? "$(warning)" : "$(sparkle)";
-    status.text = `${icon} ${s.chatModel}`;
+    status.text = `${icon} ${s.chatModel || "Choose a model"}`;
     status.tooltip = `Coding Bird: ${s.provider} at ${s.endpoint}${detail ? `\n${detail}` : ""}\nClick to check the connection.`;
     status.show();
   };
@@ -113,7 +112,9 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
       renderStatus();
       const missing = [s.chatModel, s.autocompleteModel].filter((m) => m && !hasModel(result.models, m));
       const base = `Connected to ${s.provider} at ${s.endpoint} (${result.detail ?? "ok"}). ${result.models.length} model(s).`;
-      if (missing.length && s.provider === "ollama") {
+      if (!s.chatModel) {
+        void vscode.window.showWarningMessage(`${base} Select an installed model in the Coding Bird chat panel before sending a message.`);
+      } else if (missing.length && s.provider === "ollama") {
         void vscode.window.showWarningMessage(`${base} Not pulled yet: ${missing.join(", ")}. Run ollama pull <model>.`);
       } else {
         void vscode.window.showInformationMessage(base);

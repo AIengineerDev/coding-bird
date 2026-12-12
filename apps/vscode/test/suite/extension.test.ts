@@ -8,6 +8,7 @@
 import * as assert from "node:assert/strict";
 import * as vscode from "vscode";
 import { startMockServer, type MockServer } from "@nct/providers/testing";
+import extensionManifest from "../../package.json" with { type: "json" };
 import type { CodingBirdApi } from "../../src/extension.js";
 
 const live = process.env.NCT_LIVE === "1";
@@ -33,6 +34,13 @@ suite(live ? "Phase 0 gate (live model)" : "Extension (mock backend)", () => {
     const ext = vscode.extensions.getExtension<CodingBirdApi>(EXTENSION_ID);
     assert.ok(ext, `extension ${EXTENSION_ID} is installed`);
     api = await ext.activate();
+    if (process.env.NCT_PACKAGE_TEST === "1") {
+      assert.equal(ext.packageJSON.version, extensionManifest.version);
+      assert.ok(ext.extensionPath.includes("extensions"), "testing the installed VSIX, not the source checkout");
+      for (const asset of ["dist/extension.cjs", "media/chat.js", "media/chat.css", "images/icon.png"]) {
+        await vscode.workspace.fs.stat(vscode.Uri.joinPath(ext.extensionUri, asset));
+      }
+    }
   });
 
   suiteTeardown(async () => {

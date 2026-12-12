@@ -1,12 +1,12 @@
 import bundled from "../profiles.json" with { type: "json" };
 
 export type Surface = "autocomplete" | "chat" | "agent";
-export type Origin = "US" | "EU";
+export type Origin = "US";
 
 /** Licenses that are free for commercial use with no revenue cap or separate agreement. */
 export const ALLOWED_LICENSES = ["Apache-2.0", "MIT", "OpenMDW-1.0", "OpenMDW-1.1"] as const;
 export type License = (typeof ALLOWED_LICENSES)[number];
-export const ALLOWED_ORIGINS: readonly Origin[] = ["US", "EU"];
+export const ALLOWED_ORIGINS: readonly Origin[] = ["US"];
 
 export interface ModelEntry {
   id: string;
@@ -55,7 +55,7 @@ export interface Hardware {
 
 /**
  * Checks the rules the JSON schema cannot express, plus Alex's model policy:
- * US/EU labs only, free commercial licenses only, FIM-capable autocomplete models,
+ * US labs only, free commercial licenses only, FIM-capable autocomplete models,
  * tool calling for agent models, and no dangling references.
  * Returns a list of problems; empty means valid.
  */
@@ -110,9 +110,10 @@ export function pickProfile(hw: Hardware, manifest: Manifest = BUNDLED_MANIFEST)
   let best: Profile | undefined;
   for (const p of local) {
     const { minMemoryGb, orMinVramGb } = p.match;
-    const memOk = minMemoryGb === undefined || hw.memoryGb >= minMemoryGb;
+    const memOk = hw.appleSilicon === true && minMemoryGb !== undefined && hw.memoryGb >= minMemoryGb;
     const vramOk = orMinVramGb !== undefined && (hw.vramGb ?? 0) >= orMinVramGb;
-    if (memOk || vramOk) best = p;
+    const model = manifest.models.find((m) => m.id === p.surfaces.chat.model);
+    if ((memOk || vramOk) && model?.verified && model.sources.ollama && model.toolCalling) best = p;
   }
   return best;
 }

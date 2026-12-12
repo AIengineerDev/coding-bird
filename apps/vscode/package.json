@@ -1,8 +1,8 @@
 {
   "name": "coding-bird",
   "displayName": "Coding Bird",
-  "description": "A free, local AI coding agent for VS Code. Chat with your codebase, edit files and run tests with open-weight models on your own machine via Ollama.",
-  "version": "0.1.0",
+  "description": "Early-access, free local-first coding agent. Create and edit code, run tests and inspect Git with US-developed open-weight model recommendations.",
+  "version": "0.1.1",
   "publisher": "aiengineerdev",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -110,7 +110,7 @@
         "codingbird.chat.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Model name for chat, as the backend knows it (for Ollama, the tag shown by `ollama list`). Leave empty to use your hardware profile's default (Nemotron 3.5 Super on a 64 GB+ Mac)."
+          "markdownDescription": "Model name from your backend. With the default local Ollama endpoint and up to 32K context, defaults are gpt-oss:20b on 32 GB+ Apple Silicon or a detected 24 GB+ NVIDIA GPU, and Nemotron on 128 GB+ Apple Silicon or a detected 96 GB+ GPU. Otherwise choose a model explicitly. No model is downloaded automatically."
         },
         "codingbird.chat.contextTokens": {
           "type": "number",
@@ -170,7 +170,7 @@
             "Read only: the model can read and search, but not edit files or run commands",
             "Ask first: every edit and command waits for your OK in the chat panel",
             "Auto-edit: edits apply straight away; commands wait for your OK",
-            "Auto: edits and commands run straight away, except risky commands (push, deploy, rm -rf, sudo, network), which always ask"
+            "Auto: edits and commands run immediately unless the command matches a risk check. These checks are best-effort, not a sandbox; use only with trusted projects."
           ],
           "default": "ask",
           "markdownDescription": "Whether the chat model may edit files and run commands in the workspace, and what waits for your OK. Edits go through VS Code, so in a file open in the editor you can undo them with Cmd+Z."
@@ -227,9 +227,10 @@
     "typecheck": "tsc --noEmit -p .",
     "build:tests": "node esbuild.mjs --tests",
     "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
-    "package": "cp ../../LICENSE . && node esbuild.mjs --production && vsce package --no-dependencies -o coding-bird.vsix",
+    "package": "cp ../../LICENSE . && node esbuild.mjs --production && vsce package --pre-release --no-dependencies -o coding-bird.vsix",
     "publish:vsce": "vsce publish --no-dependencies --packagePath coding-bird.vsix",
-    "publish:ovsx": "ovsx publish coding-bird.vsix"
+    "publish:ovsx": "ovsx publish coding-bird.vsix",
+    "test:package": "node esbuild.mjs --tests && node test/package.mjs"
   },
   "devDependencies": {
     "@nct/manifest": "workspace:*",
@@ -242,5 +243,11 @@
     "esbuild": "^0.28.2",
     "mocha": "^11.0.0",
     "ovsx": "^1.5.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Coding Bird reads project instructions and can execute shell commands. Trust the workspace before enabling the extension."
+    }
   }
 }

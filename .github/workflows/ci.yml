@@ -20,8 +20,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm package
-      - name: VS Code integration tests (mock backend)
-        run: xvfb-run -a pnpm test:vscode
+      - name: Packaged VS Code integration tests (mock backend)
+        run: xvfb-run -a pnpm test:package
       - uses: actions/upload-artifact@v4
         with:
           name: coding-bird-vsix

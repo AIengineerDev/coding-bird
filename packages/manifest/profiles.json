@@ -1,8 +1,8 @@
 {
   "$schema": "./schema/manifest.schema.json",
   "version": 1,
-  "updated": "2026-12-06",
-  "notes": "Defaults follow the MVP spec. Only US or EU labs, only licenses free for commercial use. Entries with verified=false have registry names that still need checking against Ollama and Hugging Face.",
+  "updated": "2026-12-12",
+  "notes": "US-developed models only. Source names and licenses checked against publisher model cards. Hardware defaults are conservative suggestions for a 32K context, not guarantees of available memory. Custom endpoints and models remain user-controlled.",
   "models": [
     {
       "id": "granite-4.1-3b-base",
@@ -14,97 +14,13 @@
         "autocomplete"
       ],
       "fim": true,
-      "contextTokens": 131072,
+      "contextTokens": 524288,
       "approxSizeGb": 2.0,
       "sources": {
         "huggingface": "ibm-granite/granite-4.1-3b-base"
       },
-      "verified": false,
-      "notes": "Ollama has no base (FIM) tag for Granite 4.1, only 3b/8b/30b instruct (checked 2026-11-29). Serve the base GGUF with llama.cpp /infill instead (phase 1)."
-    },
-    {
-      "id": "granite-4.1-8b-base",
-      "displayName": "Granite 4.1 8B base",
-      "vendor": "IBM",
-      "origin": "US",
-      "license": "Apache-2.0",
-      "roles": [
-        "autocomplete"
-      ],
-      "fim": true,
-      "contextTokens": 131072,
-      "approxSizeGb": 5.0,
-      "sources": {
-        "huggingface": "ibm-granite/granite-4.1-8b-base"
-      },
-      "verified": false,
-      "notes": "Ollama has no base (FIM) tag for Granite 4.1, only 3b/8b/30b instruct (checked 2026-11-29). Serve the base GGUF with llama.cpp /infill instead (phase 1)."
-    },
-    {
-      "id": "granite-4.1-30b-base",
-      "displayName": "Granite 4.1 30B base",
-      "vendor": "IBM",
-      "origin": "US",
-      "license": "Apache-2.0",
-      "roles": [
-        "autocomplete"
-      ],
-      "fim": true,
-      "contextTokens": 131072,
-      "approxSizeGb": 18.0,
-      "sources": {
-        "huggingface": "ibm-granite/granite-4.1-30b-base"
-      },
-      "verified": true
-    },
-    {
-      "id": "mellum-4b-base",
-      "displayName": "Mellum 4B base",
-      "vendor": "JetBrains",
-      "origin": "EU",
-      "license": "Apache-2.0",
-      "roles": [
-        "autocomplete"
-      ],
-      "fim": true,
-      "contextTokens": 8192,
-      "approxSizeGb": 2.5,
-      "sources": {
-        "huggingface": "JetBrains/Mellum-4b-base"
-      },
-      "verified": true
-    },
-    {
-      "id": "mellum2.1",
-      "displayName": "Mellum2.1 (12B, 2.5B active)",
-      "vendor": "JetBrains",
-      "origin": "EU",
-      "license": "Apache-2.0",
-      "roles": [
-        "chat"
-      ],
-      "fim": false,
-      "contextTokens": 32768,
-      "approxSizeGb": 8.0,
-      "sources": {},
-      "verified": false
-    },
-    {
-      "id": "gemma-4-31b",
-      "displayName": "Gemma 4 31B",
-      "vendor": "Google",
-      "origin": "US",
-      "license": "Apache-2.0",
-      "roles": [
-        "chat"
-      ],
-      "fim": false,
-      "contextTokens": 131072,
-      "approxSizeGb": 20.4,
-      "sources": {
-        "ollama": "gemma4:31b"
-      },
-      "verified": true
+      "verified": true,
+      "notes": "IBM model card confirms FIM support and Apache-2.0. No bundled Ollama FIM tag; configure a compatible FIM server explicitly. Inline autocomplete is not yet shipped."
     },
     {
       "id": "gpt-oss-20b",
@@ -113,7 +29,8 @@
       "origin": "US",
       "license": "Apache-2.0",
       "roles": [
-        "chat"
+        "chat",
+        "agent"
       ],
       "fim": false,
       "chatFormat": "harmony",
@@ -123,7 +40,8 @@
         "huggingface": "openai/gpt-oss-20b",
         "ollama": "gpt-oss:20b"
       },
-      "verified": true
+      "verified": true,
+      "toolCalling": true
     },
     {
       "id": "gpt-oss-120b",
@@ -132,7 +50,8 @@
       "origin": "US",
       "license": "Apache-2.0",
       "roles": [
-        "chat"
+        "chat",
+        "agent"
       ],
       "fim": false,
       "chatFormat": "harmony",
@@ -142,41 +61,8 @@
         "huggingface": "openai/gpt-oss-120b",
         "ollama": "gpt-oss:120b"
       },
-      "verified": true
-    },
-    {
-      "id": "devstral-small-2",
-      "displayName": "Devstral Small 2 (24B)",
-      "vendor": "Mistral AI",
-      "origin": "EU",
-      "license": "Apache-2.0",
-      "roles": [
-        "agent",
-        "chat"
-      ],
-      "fim": false,
-      "toolCalling": true,
-      "contextTokens": 262144,
-      "approxSizeGb": 15.2,
-      "sources": {
-        "ollama": "devstral-small-2"
-      },
       "verified": true,
-      "notes": "Deprecated on Mistral's API since 2026-02-27; Apache 2.0 weights still run locally. Expect no further updates."
-    },
-    {
-      "id": "laguna-xs-2.1",
-      "displayName": "Laguna XS 2.1",
-      "vendor": "Poolside",
-      "origin": "US",
-      "license": "OpenMDW-1.0",
-      "roles": [
-        "agent"
-      ],
-      "fim": false,
-      "toolCalling": true,
-      "sources": {},
-      "verified": false
+      "toolCalling": true
     },
     {
       "id": "nemotron-3.5-super",
@@ -190,57 +76,19 @@
       ],
       "fim": false,
       "toolCalling": true,
-      "approxSizeGb": 79.0,
+      "approxSizeGb": 90,
       "sources": {
-        "ollama": "nemotron-3.5-super:120b"
+        "ollama": "nemotron-3.5-super:120b",
+        "huggingface": "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"
       },
       "verified": true,
-      "notes": "Thinking model. Agent bake-off on an M4 Max 128 GB (2026-12-06): 5/5 tasks, 52-54 tok/s decode, about 80 GB resident at a 64K context. License checked 2026-12-05: OpenMDW-1.1, NVIDIA's own base model."
-    },
-    {
-      "id": "inkling-small",
-      "displayName": "Inkling-Small",
-      "vendor": "Thinking Machines",
-      "origin": "US",
-      "license": "Apache-2.0",
-      "roles": [
-        "agent",
-        "chat"
-      ],
-      "fim": false,
-      "toolCalling": true,
-      "sources": {},
-      "verified": false,
-      "notes": "Too large for most local machines; meant for a hosted or team endpoint."
+      "notes": "OpenMDW-1.1. Ollama package approximately 80-90 GB; automatic selection requires 128 GB Apple unified memory or 96 GB on one detected GPU. Runtime and context overhead vary."
     }
   ],
   "profiles": [
     {
-      "id": "laptop",
-      "label": "Laptop, 8-16 GB, no GPU",
-      "match": {
-        "minMemoryGb": 8
-      },
-      "runtime": "ollama",
-      "surfaces": {
-        "autocomplete": {
-          "model": "granite-4.1-3b-base",
-          "alternatives": [
-            "mellum-4b-base"
-          ]
-        },
-        "chat": {
-          "model": "mellum2.1"
-        },
-        "agent": {
-          "model": "inkling-small",
-          "endpoint": "hosted"
-        }
-      }
-    },
-    {
       "id": "gpu-24gb",
-      "label": "24 GB GPU or 32 GB Mac",
+      "label": "32 GB+ Apple Silicon or a 24 GB+ GPU",
       "match": {
         "minMemoryGb": 32,
         "orMinVramGb": 24
@@ -248,65 +96,41 @@
       "runtime": "ollama",
       "surfaces": {
         "autocomplete": {
-          "model": "granite-4.1-8b-base"
+          "model": "granite-4.1-3b-base"
         },
         "chat": {
-          "model": "gemma-4-31b",
-          "alternatives": [
-            "gpt-oss-20b"
-          ]
+          "model": "gpt-oss-20b"
         },
         "agent": {
-          "model": "devstral-small-2"
+          "model": "gpt-oss-20b"
         }
       }
     },
     {
       "id": "workstation",
-      "label": "64-128 GB Mac or workstation",
+      "label": "128 GB+ Apple Silicon or a 96 GB+ GPU",
       "match": {
-        "minMemoryGb": 64,
-        "orMinVramGb": 48
+        "minMemoryGb": 128,
+        "orMinVramGb": 96
       },
       "runtime": "ollama",
       "surfaces": {
         "autocomplete": {
-          "model": "granite-4.1-8b-base",
-          "alternatives": [
-            "granite-4.1-30b-base"
-          ]
+          "model": "granite-4.1-3b-base"
         },
         "chat": {
           "model": "nemotron-3.5-super",
           "alternatives": [
-            "gpt-oss-120b"
+            "gpt-oss-120b",
+            "gpt-oss-20b"
           ]
         },
         "agent": {
           "model": "nemotron-3.5-super",
           "alternatives": [
-            "laguna-xs-2.1"
+            "gpt-oss-120b",
+            "gpt-oss-20b"
           ]
-        }
-      }
-    },
-    {
-      "id": "hosted",
-      "label": "Hosted or team GPU box",
-      "match": {},
-      "runtime": "openai",
-      "surfaces": {
-        "autocomplete": {
-          "model": "granite-4.1-3b-base",
-          "endpoint": "local"
-        },
-        "chat": {
-          "model": "inkling-small",
-          "endpoint": "hosted"
-        },
-        "agent": {
-          "model": "inkling-small",
-          "endpoint": "hosted"
         }
       }
     }

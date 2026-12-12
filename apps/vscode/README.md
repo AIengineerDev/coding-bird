@@ -1,88 +1,80 @@
-# Coding Bird
+# Coding Bird — Early Access
 
-**A free AI coding agent for VS Code that runs on your own machine.**
+**A free, local-first coding agent for VS Code.** Create and edit code, run tests, and inspect Git with open-weight models. The bundled recommendations come from US developers.
 
-Coding Bird is a chat panel and coding agent powered by open-weight models that you run locally with [Ollama](https://ollama.com). Your code never leaves your computer, there is no account to create, and there is nothing to pay. It works offline once a model is downloaded.
+Coding Bird runs models through Ollama, llama.cpp, or an OpenAI-compatible endpoint. Local inference needs your own hardware and a separately downloaded model. The extension has no subscription; hosted providers may charge for inference.
 
-Every model Coding Bird recommends comes from a US or EU lab and uses a license that allows commercial use (Apache 2.0, MIT or OpenMDW).
+## What works today
 
-## Features
+- Streaming chat with workspace search, file reads, and project instructions.
+- File creation and edits, with approval previews and VS Code undo for open files.
+- Test and build commands, and Git status, diffs, history, and commit inspection.
+- Planning-only requests: read tools are available; edits and shell commands are blocked for that turn. Use “Plan only” or the Read only permission mode when you do not want changes.
+- Stop, step limits, and follow-up conversations.
 
-- **Agent that knows your project.** The model lists, reads and searches files in your workspace, and looks at git status, the diff of your branch against its base, the log and individual commits.
-- **Follows your coding standards.** Each conversation starts with the workspace's own instructions: `AGENTS.md`, `CLAUDE.md`, Copilot and Cursor rules, `CONTRIBUTING.md` and similar files, plus a list of your lint and format configs.
-- **Edits files and runs commands**, such as your linter and tests, so it can check its own work.
-- **You stay in control.** A selector in the panel sets what the agent may do:
-  - **Read only**: it can read and search, nothing else.
-  - **Ask first** (default): every edit and command waits for Apply or Run.
-  - **Auto-edit**: edits apply straight away, commands wait for your OK.
-  - **Auto**: edits and commands run straight away. Risky commands (push, deploy, `rm -rf`, `sudo`, network access) always ask.
-- **Undo with Cmd+Z / Ctrl+Z.** Edits go through VS Code, so you can undo them in any open file.
-- **Keeps secrets out.** The tools never read files that usually hold secrets (`.env*` except examples, keys, certificates, `.npmrc`, service-account JSON) and cannot reach outside the workspace folder.
-- **Shows its thinking.** Reasoning models show their thoughts in a collapsible section, with tokens per second for each reply.
-- **Bring your own backend.** Ollama by default, or a llama.cpp server, or any OpenAI-compatible endpoint (vLLM, SGLang, LM Studio, a team GPU box).
+Inline autocomplete, durable task plans, and managed cloud deployment are not shipped. This is an early-access coding assistant: inspect generated changes and run your project's checks.
 
 ## Getting started
 
-### 1. Install Ollama
+1. Install and start [Ollama](https://ollama.com/download).
+2. Download a model that fits your hardware. These are conservative **32K-context** suggestions, not guarantees of free memory:
 
-Download Ollama from [ollama.com/download](https://ollama.com/download) for macOS, Windows or Linux, and start it.
+| Hardware | Suggested model | Command |
+| --- | --- | --- |
+| Apple Silicon with 32–96 GB unified memory, or one NVIDIA GPU with at least 24 GB VRAM | OpenAI gpt-oss-20b | `ollama pull gpt-oss:20b` |
+| Apple Silicon with at least 128 GB unified memory, or one NVIDIA GPU with at least 96 GB VRAM | NVIDIA Nemotron 3.5 Super | `ollama pull nemotron-3.5-super:120b` |
+| Smaller machines, CPU-only systems, or unknown GPU capacity | Choose and validate a smaller model manually, or configure a team endpoint | No automatic model selection |
 
-### 2. Download a model that fits your machine
+Nemotron's model package alone is roughly 80–90 GB. It is **not** an automatic default on a 64 GB Mac. Memory also needs to accommodate context, runtime overhead, VS Code, and other applications. GPU memory is measured per device, not summed across devices.
 
-| Your machine | Model | Download | Command |
-| --- | --- | --- | --- |
-| Mac with 96 GB or more, or a GPU box with 80 GB+ | **Nemotron 3.5 Super** (NVIDIA, 120B, 12B active) | about 79 GB | `ollama pull nemotron-3.5-super:120b` |
-| Mac with 32 GB or more, or a 24 GB GPU | **Muse Glimmer 30B** (Meta, Apache 2.0) | about 18 GB | `ollama pull muse-glimmer:30b` |
+3. Open the Coding Bird panel and run **Coding Bird: Check Model Connection**. Select an installed model in the panel. Automatic defaults apply only to the default local Ollama endpoint with context at or below 32K. For custom endpoints or larger contexts, set the model explicitly.
+4. Leave permissions on **Ask first**, then request a small change. Review edits and commands before approving them.
 
-Nemotron 3.5 Super is the strongest choice: it finished all tasks in our agent tests and runs at about 50 tokens per second on an M4 Max. With a 64K context it needs about 80 GB of memory. Muse Glimmer 30B is the pick for smaller machines.
-
-### 3. Point Coding Bird at the model
-
-On a Mac with 64 GB or more, Coding Bird uses Nemotron 3.5 Super unless you choose another model (on a 64 GB Mac it is a tight fit, so Muse Glimmer 30B is the safer pick). To choose a model, open **Settings** and set **Coding Bird › Chat: Model** to the model you pulled, for example:
+Example explicit configuration:
 
 ```json
 {
-  "codingbird.chat.model": "muse-glimmer:30b",
-  "codingbird.chat.contextTokens": 65536
+  "codingbird.provider": "ollama",
+  "codingbird.chat.model": "gpt-oss:20b",
+  "codingbird.chat.contextTokens": 32768,
+  "codingbird.chat.permissions": "ask"
 }
 ```
 
-A bigger context lets the agent keep more of your project in view, but uses more memory. 32K is the default; 64K works well for agent tasks if you have the memory.
+If the model is missing, pull the exact tag shown in settings or select one already installed. If the server is unreachable, start it and check the configured endpoint. On memory errors, choose a smaller model or reduce context. Model startup can take a while; performance depends heavily on hardware, runtime, model, and context.
 
-### 4. Start coding
+## Permissions and execution boundaries
 
-Run **Coding Bird: Check Model Connection** from the Command Palette, then click the bird in the activity bar (or run **Coding Bird: Open Chat**) and ask away. The first message takes longer while the model loads into memory.
+- **Read only:** file/search/Git inspection; no file edits or shell commands.
+- **Ask first** (default): every edit and command requires approval unless you allow that kind for the conversation.
+- **Auto-edit:** edits apply immediately; commands require approval.
+- **Auto:** edits and commands run immediately unless they match a command risk check. Use only with trusted projects.
+
+Command risk checks are best-effort pattern matching, **not a sandbox**. Shell commands run with your operating-system permissions, may inherit environment variables, and can access files or networks beyond the workspace. A project test script can also execute arbitrary code. Prefer Ask first. Coding Bird is disabled in untrusted workspaces.
+
+Direct file tools restrict paths to the workspace and exclude common secret filenames. These filters cannot identify every secret and do not restrict approved shell commands or their output. Do not rely on them as a guarantee that sensitive data will never enter model context.
+
+## Privacy and hosted endpoints
+
+The extension's inference requests go to the endpoint you configure. A local endpoint keeps inference on your machine; a remote endpoint receives prompts, selected code, project instructions, and tool results included in the conversation. Review that provider's retention and privacy terms. Commands you authorize may make additional network requests independently of inference.
+
+Coding Bird does not collect telemetry. API keys for inference endpoints are stored using **Coding Bird: Set API Key for Endpoint** in VS Code SecretStorage. Shell credentials remain under your control; the extension does not provision cloud accounts.
+
+## Model policy
+
+The bundled catalog contains verified source identifiers for US-developed models from OpenAI, NVIDIA, and IBM under Apache 2.0 or OpenMDW licenses. “US-developed” refers to the model developer, not training-data origin or hosting location. Custom model names and endpoints are user-controlled and are not restricted by this catalog policy.
+
+Publisher sources: [gpt-oss](https://github.com/openai/gpt-oss), [Nemotron 3.5 Super](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16), [Granite FIM base](https://huggingface.co/ibm-granite/granite-4.1-3b-base). Granite is cataloged for experimental FIM testing; automatic inline completion is not available yet.
 
 ## Settings
 
-All settings live under `codingbird.*`:
+Settings are under `codingbird.*`: `provider`, `endpoint`, `chat.model`, `chat.contextTokens`, `chat.permissions`, `chat.agent`, `chat.maxSteps`, `chat.think`, `chat.thinkLevel`, and `chat.keepAlive`. Reasoning controls depend on model/runtime support. For OpenAI-compatible providers, include `/v1` in the endpoint.
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `provider` | `ollama` | `ollama`, `llamacpp` or `openai` (any OpenAI-compatible endpoint) |
-| `endpoint` | backend default | Base URL, e.g. `http://127.0.0.1:11434` for Ollama |
-| `chat.model` | from your hardware | Model name as the backend knows it (`ollama list`) |
-| `chat.contextTokens` | `32768` | Context window in tokens |
-| `chat.permissions` | `ask` | `readOnly`, `ask`, `autoEdit` or `auto` |
-| `chat.agent` | `true` | Let the model use workspace tools |
-| `chat.maxSteps` | `80` | Most tool steps per message before the panel offers Continue |
-| `chat.think` | `true` | Let reasoning models think before answering (Ollama) |
-| `chat.thinkLevel` | `medium` | `full` or `medium` reasoning per step |
-| `chat.keepAlive` | `30m` | How long Ollama keeps the model loaded |
+## Validation and limitations
 
-For a hosted or team endpoint, store its API key with **Coding Bird: Set API Key for Endpoint**. Keys are kept in VS Code's secret storage.
+A December 12, 2026 headless run with local Nemotron created a small backend, repaired two initial code errors, passed 10 generated tests and 8 independent API tests, and completed a local Git commit after an approval-harness follow-up. Planning took about 4m 52s and implementation about 7m 25s on that setup. This single task is not a general benchmark or a claim of production readiness. Cloud deployment was not tested.
 
-## Privacy
-
-With a local backend, everything stays on your machine. Coding Bird collects no telemetry and talks only to the endpoint you configure.
-
-## Coming next
-
-Inline autocomplete with fill-in-the-middle models, and inline edits.
-
-## Feedback
-
-Found a bug or have an idea? Open an issue on [GitHub](https://github.com/AIengineerDev/coding-bird/issues).
+Report problems through [GitHub Issues](https://github.com/AIengineerDev/coding-bird/issues). Include the extension version, OS, model, runtime, and redacted logs.
 
 ## License
 
