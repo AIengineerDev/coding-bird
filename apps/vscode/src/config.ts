@@ -50,8 +50,9 @@ export function agentThinking(s: Pick<Settings, "chatThink" | "chatThinkEverySte
   return { think: s.chatThinkLevel === "medium" ? "medium" : true, mode: "always" };
 }
 
-/** Used when neither the user nor the hardware profile names a chat model. */
-export const FALLBACK_CHAT_MODEL = "gpt-oss:20b";
+/** Empty means setup is required; never silently load a large model on unknown hardware. */
+export const FALLBACK_CHAT_MODEL = "";
+export const MODEL_SETUP_MESSAGE = "Choose an installed model in the chat selector or set Coding Bird › Chat: Model. No automatic model fits the detected hardware, endpoint, or context settings. See Getting started for supported configurations.";
 
 export interface SettingDefaults {
   /** The hardware profile's chat model, as the backend names it, used when chat.model is empty. */
@@ -92,4 +93,13 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
 /** Secret storage key for an endpoint's API key, so each endpoint keeps its own key. */
 export function apiKeySecretName(endpoint: string): string {
   return `${SECTION}.apiKey:${endpoint}`;
+}
+
+/** Local hardware defaults must not leak into remote or oversized-context configurations. */
+export function defaultChatModel(cfg: ConfigReader, profileModel?: string): string | undefined {
+  const provider = cfg.get<string>("provider") ?? "ollama";
+  const endpoint = (cfg.get<string>("endpoint") ?? "").trim();
+  const context = cfg.get<number>("chat.contextTokens") ?? 32768;
+  const local = !endpoint || /^http:\/\/(localhost|127\.0\.0\.1):11434\/?$/.test(endpoint);
+  return provider === "ollama" && local && context <= 32768 ? profileModel : undefined;
 }

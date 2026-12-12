@@ -1,6 +1,6 @@
 import { createProvider, ProviderError, type ChatMessage, type ChatUsage, type Provider } from "@nct/providers";
 import * as vscode from "vscode";
-import { apiKeySecretName, readSettings, SECTION, type SettingDefaults, type Settings } from "./config.js";
+import { apiKeySecretName, MODEL_SETUP_MESSAGE, readSettings, SECTION, type SettingDefaults, type Settings } from "./config.js";
 import { log } from "./logger.js";
 
 /** Holds the current provider and rebuilds it when settings or the API key change. */
@@ -48,8 +48,9 @@ export class Session implements vscode.Disposable {
     signal?: AbortSignal,
     extra: ChatExtras = {},
   ): Promise<string> {
-    const provider = await this.getProvider();
     const s = this.settings;
+    if (!s.chatModel) throw new Error(MODEL_SETUP_MESSAGE);
+    const provider = await this.getProvider();
     const model = s.chatModel;
     const started = performance.now();
     let firstTokenMs: number | undefined;

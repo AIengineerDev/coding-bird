@@ -15,7 +15,8 @@
     "test": "vitest run",
     "package": "pnpm --filter coding-bird run package",
     "test:vscode": "pnpm --filter coding-bird run test:vscode",
-    "evals": "pnpm --filter @nct/evals run evals"
+    "evals": "pnpm --filter @nct/evals run evals",
+    "test:package": "pnpm --filter coding-bird run test:package"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

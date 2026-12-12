@@ -4,9 +4,9 @@ import { basename, resolve } from "node:path";
 import { ANSWER_BY, runAgent, summarizeStopped, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
 import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
-import { classifyIntent, intentNote, type Intent } from "./agent/intent.js";
+import { classifyIntent, intentAllowsTool, intentNote, type Intent } from "./agent/intent.js";
 import { editList, pickAgentRoot, WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
-import { agentThinking, SECTION } from "./config.js";
+import { agentThinking, MODEL_SETUP_MESSAGE, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
 
@@ -145,6 +145,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private async send(text: string, includeSelection: boolean): Promise<void> {
     if (this.abort || !text.trim()) return;
     const s = this.session.settings;
+    if (!s.chatModel) {
+      void this.view?.webview.postMessage({ type: "error", message: MODEL_SETUP_MESSAGE });
+      return;
+    }
     const ac = new AbortController();
     this.abort = ac;
     // VS Code's own thin progress bar along the top of the view, alongside the spinner in the panel.
@@ -173,7 +177,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       const intent: Intent = tools ? classifyIntent(text) : "change";
       const previews = new Map<string, string>();
       const runner: ToolRunner | undefined = tools && {
-        specs: tools.specs,
+        specs: tools.specs.filter((spec) => intentAllowsTool(intent, spec.name)),
         run: (name, args, signal, id) => this.runTool(conv.tools!, name, args, signal, id ?? name, previews, intent),
       };
       const selection = includeSelection ? currentSelection() : undefined;
@@ -332,11 +336,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     intent: Intent,
   ): Promise<ToolOutput> {
     const kind = approvalKind(name);
-    if (kind === "edit" && intent !== "change" && tools.canWrite) {
+    if (!intentAllowsTool(intent, name)) {
       // A question or an analysis: the model proposes, the user decides. Not shown to the user as an approval.
       return {
         ok: false,
-        text: "Not applied: the user asked a question, not for a change. Answer it and show the change you propose as a diff; the user will ask you to apply it.",
+        text: intent === "plan" ? "Not applied: planning-only turns allow read tools, not edits or shell commands. Return a plan." : "Not applied: the user asked a question, not for a change. Answer it and show the change you propose as a diff; the user will ask you to apply it.",
         summary: "not applied: answer first",
       };
     }
@@ -470,7 +474,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private async postState(): Promise<void> {
     if (!this.view) return;
     const s = this.session.settings;
-    const available = this.models.length === 0 || hasModel(this.models, s.chatModel);
+    const available = !!s.chatModel && (this.models.length === 0 || hasModel(this.models, s.chatModel));
     await this.view.webview.postMessage({
       type: "state",
       model: s.chatModel,

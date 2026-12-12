@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-12, pre-release)
+
+- Conservative model defaults: gpt-oss-20b for supported 32 GB+ Apple Silicon / 24 GB+ single NVIDIA GPU configurations; Nemotron requires 128 GB unified memory or 96 GB on one GPU. Unknown hardware, custom endpoints, and contexts above 32K require explicit model selection.
+- US-only bundled recommendations with checked source identifiers; removed unsupported/unverified catalog defaults.
+- Planning-only turns hide mutating tools and reject edits and shell calls at execution, including unsolicited model calls.
+- Corrected privacy and execution-boundary claims; untrusted workspaces are disabled and Ask first remains the default.
+- Added release regression checks and packaged-extension smoke validation.
+
 
 - Edits no longer fail on indentation: whole lines that differ only in tabs, indent width or trailing spaces still match, and the new text is re-indented to the file's. A failed edit shows the file's exact lines at that spot.
 - `edit_file` takes several edits to one file at once, all or nothing, so a file is never left half changed. Its result shows the edited lines, and a later failed edit says which earlier edits already changed the file.

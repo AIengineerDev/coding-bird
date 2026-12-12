@@ -376,12 +376,12 @@
     const names = state.models.length ? [...state.models] : [];
     if (!names.includes(state.model)) names.unshift(state.model);
     model.innerHTML = names
-      .map((n) => `<option value="${escapeHtml(n)}"${n === state.model ? " selected" : ""}>${escapeHtml(n)}</option>`)
+      .map((n) => `<option value="${escapeHtml(n)}"${n === state.model ? " selected" : ""}>${escapeHtml(n || "Choose a model…")}</option>`)
       .join("");
     think.checked = state.think;
     perm.value = state.permissions;
     perm.disabled = !state.agent;
-    const warn = state.available ? "" : ` · <span class="warn">not pulled: run ollama pull ${escapeHtml(state.model)}</span>`;
+    const warn = !state.model ? ` · <span class="warn">choose an installed model</span>` : state.available ? "" : ` · <span class="warn">not pulled: run ollama pull ${escapeHtml(state.model)}</span>`;
     meta.innerHTML =
       `${escapeHtml(state.endpoint)} · context ${Math.round(state.contextTokens / 1024)}K` +
       (state.agent ? " · reads workspace" : " · chat only") +
