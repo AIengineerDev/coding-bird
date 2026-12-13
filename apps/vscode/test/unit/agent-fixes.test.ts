@@ -307,5 +307,7 @@ describe("checking web pages", () => {
     });
     expect(p).toContain("node --check");
     expect(p).toContain("runs on load");
+    expect(p).toContain("call check_page on the page before you say it's done");
+    expect(p).toContain('environment: "jsdom"');
   });
 });

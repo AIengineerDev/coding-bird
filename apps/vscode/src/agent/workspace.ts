@@ -6,6 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ToolSpec } from "@nct/providers";
+import { checkPage, parseActions } from "./page-check.js";
 
 export interface ToolOutput {
   /** What the model sees. */
@@ -45,6 +46,8 @@ export interface WorkspaceToolsOptions {
   files?: FileAccess;
   /** Shell for run_command. Default: $SHELL, else /bin/sh. */
   shell?: string;
+  /** Browser for check_page (the codingbird.chat.browserPath setting). Default: found on the machine. */
+  browserPath?: string;
 }
 
 /** Directories never worth listing or searching, for workspaces without git to say what is ignored. */
@@ -225,6 +228,24 @@ export const WRITE_TOOL_SPECS: ToolSpec[] = [
       required: ["command"],
     },
   },
+  {
+    name: "check_page",
+    description:
+      "Load a web page in a headless browser, like a user opening it, and report uncaught errors, console errors, failed requests (404 scripts), the visible text, the buttons and inputs, and whether each <canvas> changes. Use it on every web page or browser app you create or change, before you say it's done. Pass actions to use the page the way a user would: press keys for a game, click the main buttons, type into inputs.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "The page's HTML file relative to the workspace root (e.g. 'index.html'), or an http://localhost URL of a server that is already running." },
+        actions: {
+          type: "array",
+          description: 'Steps after the page loads, in order: {"click": "css selector"}, {"type": "css selector", "text": "..."}, {"key": "ArrowRight"} (also Enter, Space, Escape, letters), {"wait": ms}.',
+          items: { type: "object" },
+        },
+        wait_ms: { type: "integer", description: "How long the page runs after loading before it is checked. Default 1500, at most 10000." },
+      },
+      required: ["path"],
+    },
+  },
 ];
 
 /** Tools that change the workspace or run code. They go through the user's approval. */
@@ -252,6 +273,7 @@ export class WorkspaceTools {
   private fileCache: { at: number; files: string[] } | undefined;
   private readonly access: FileAccess;
   private readonly shell: string;
+  private readonly browserPath: string | undefined;
   readonly specs: ToolSpec[];
   readonly canWrite: boolean;
   /** Files write_file created (they did not exist before), workspace-relative with "/" separators. */
@@ -263,6 +285,7 @@ export class WorkspaceTools {
     this.maxChars = opts.maxResultChars ?? 24_000;
     this.access = opts.files ?? diskAccess;
     this.shell = opts.shell || process.env.SHELL || "/bin/sh";
+    this.browserPath = opts.browserPath;
     this.canWrite = opts.write === true;
     this.specs = this.canWrite ? [...TOOL_SPECS, ...WRITE_TOOL_SPECS] : TOOL_SPECS;
   }
@@ -288,7 +311,9 @@ export class WorkspaceTools {
         case "edit_file":
         case "write_file":
         case "run_command":
+        case "check_page":
           if (!this.canWrite) return fail(`${name} is not available: this conversation is read-only.`);
+          if (name === "check_page") return await this.checkPage(req(args.path, "path"), parseActions(args.actions), int(args.wait_ms), signal);
           if (name === "edit_file") return await this.editFile(req(args.path, "path"), editList(args));
           if (name === "write_file") return await this.writeFile(req(args.path, "path"), raw(args.content, "content"));
           return await this.runCommand(req(args.command, "command"), int(args.timeout_seconds), signal);
@@ -614,6 +639,14 @@ export class WorkspaceTools {
       child.on("error", (e) => finish(null, null, e));
       child.on("close", (code, sig) => finish(code, sig));
     });
+  }
+
+  /** Loads a page of the workspace in a headless browser; see page-check.ts. */
+  private async checkPage(path: string, actions: ReturnType<typeof parseActions>, waitMs: number | undefined, signal?: AbortSignal): Promise<ToolOutput> {
+    let target = path;
+    if (!/^https?:\/\//i.test(path)) target = this.rel(await this.resolve(path)) || ".";
+    const r = await checkPage({ root: this.root, target, actions, waitMs, browserPath: this.browserPath, signal, isSensitive });
+    return { ok: r.loaded, text: headTail(r.text, Math.min(this.maxChars, MAX_COMMAND_CHARS)), summary: r.summary };
   }
 
   // ---------- git ----------

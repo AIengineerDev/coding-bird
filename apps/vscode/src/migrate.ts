@@ -14,6 +14,7 @@ export const SETTING_KEYS = [
   "chat.agent",
   "chat.maxSteps",
   "chat.permissions",
+  "chat.browserPath",
   "autocomplete.model",
   "requestTimeoutSeconds",
 ] as const;

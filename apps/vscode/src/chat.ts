@@ -383,6 +383,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
       return { title: `Replace ${plan.rel}`, body: editPreview(plan.before, content) };
     }
+    if (name === "check_page") {
+      const actions = Array.isArray(args.actions) && args.actions.length ? `\nthen ${JSON.stringify(args.actions)}` : "";
+      return { title: "Load page in a headless browser", body: `${text("path")}${actions}` };
+    }
     return { title: "Run command", body: `$ ${text("command")}` };
   }
 
@@ -429,6 +433,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       maxResultChars: Math.min(24_000, Math.round(this.session.settings.chatContextTokens * 0.6)),
       write: writable,
       files: editorFiles,
+      browserPath: this.session.settings.chatBrowserPath,
     });
     if (!agent) return { system: PLAIN_SYSTEM_PROMPT, tools: undefined, label: "", writable: false };
     const files = await tools.files().catch(() => [] as string[]);
