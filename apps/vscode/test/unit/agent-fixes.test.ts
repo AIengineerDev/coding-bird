@@ -15,7 +15,7 @@ import {
   systemPrompt,
 } from "../../src/agent/agent.js";
 import { classifyIntent, intentNote } from "../../src/agent/intent.js";
-import { applyEdit, WorkspaceTools } from "../../src/agent/workspace.js";
+import { applyEdit, editList, WorkspaceTools } from "../../src/agent/workspace.js";
 
 let root: string;
 let remote: string;
@@ -262,5 +262,21 @@ describe("stopping", () => {
     ];
     closeOpenToolCalls(messages);
     expect(messages).toHaveLength(2);
+  });
+});
+
+describe("edit argument spellings", () => {
+  it("accepts old_string/new_string and old_str/new_str as old_text/new_text", () => {
+    expect(editList({ path: "a", old_string: "x", new_string: "y" })).toEqual([{ oldText: "x", newText: "y" }]);
+    expect(editList({ path: "a", old_str: "x", new_str: "" })).toEqual([{ oldText: "x", newText: "" }]);
+    expect(editList({ path: "a", edits: [{ old_string: "a", new_string: "b" }] })).toEqual([{ oldText: "a", newText: "b" }]);
+  });
+
+  it("prefers old_text/new_text when both spellings are sent", () => {
+    expect(editList({ old_text: "x", old_string: "z", new_text: "y" })).toEqual([{ oldText: "x", newText: "y" }]);
+  });
+
+  it("still names old_text when nothing usable is sent", () => {
+    expect(() => editList({ path: "a", new_text: "y" })).toThrow(/old_text/);
   });
 });

@@ -858,10 +858,23 @@ export function editList(args: Record<string, unknown>): TextEdit[] {
   if (Array.isArray(args.edits) && args.edits.length) {
     return args.edits.map((e, i) => {
       const o = (e ?? {}) as Record<string, unknown>;
-      return { oldText: raw(o.old_text, `edits[${i}].old_text`), newText: raw(o.new_text, `edits[${i}].new_text`) };
+      return {
+        oldText: raw(alias(o, "old_text"), `edits[${i}].old_text`),
+        newText: raw(alias(o, "new_text"), `edits[${i}].new_text`),
+      };
     });
   }
-  return [{ oldText: raw(args.old_text, "old_text"), newText: raw(args.new_text, "new_text") }];
+  return [{ oldText: raw(alias(args, "old_text"), "old_text"), newText: raw(alias(args, "new_text"), "new_text") }];
+}
+
+/**
+ * Models trained on other agents' tools often send old_string/new_string (or old_str/new_str) instead of
+ * old_text/new_text. Accept those spellings rather than fail the call and spend a step on the retry.
+ */
+function alias(o: Record<string, unknown>, name: "old_text" | "new_text"): unknown {
+  if (o[name] !== undefined) return o[name];
+  const stem = name.slice(0, 3);
+  return o[`${stem}_string`] ?? o[`${stem}_str`];
 }
 
 /** A string argument that may be empty (e.g. new_text when deleting). */
