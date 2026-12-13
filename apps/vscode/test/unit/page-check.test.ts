@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { approvalKind, needsApproval } from "../../src/agent/approval.js";
-import { browserCandidates, CdpPipe, checkPage, findBrowser, frame, keyEventFor, parseActions, PipeFramer } from "../../src/agent/page-check.js";
+import { actionLabel, browserCandidates, CdpPipe, checkPage, findBrowser, frame, keyEventFor, parseActions, PipeFramer } from "../../src/agent/page-check.js";
 import { WorkspaceTools } from "../../src/agent/workspace.js";
 
 describe("finding a browser", () => {
@@ -74,6 +74,9 @@ describe("actions", () => {
       { wait: 5000 },
     ]);
     expect(parseActions('[{"key":"Enter"}]')).toEqual([{ key: "Enter" }]);
+    expect(parseActions([{ drag: ".card", to: "#done" }, { reload: true }])).toEqual([{ drag: ".card", to: "#done" }, { reload: true }]);
+    expect(() => parseActions([{ drag: ".card" }])).toThrow(/drag: selector, to: selector/);
+    expect(actionLabel({ drag: ".card", to: "#done" })).toBe("drag .card to #done");
     expect(parseActions(undefined)).toEqual([]);
     expect(() => parseActions([{ press: "x" }])).toThrow(/actions\[0\]/);
   });
@@ -143,6 +146,30 @@ describe.skipIf(!browser)("check_page in a real headless browser", () => {
        const t=setInterval(()=>{g.fillRect(x+=4,0,4,4);if(x>=16)clearInterval(t)},30)</script>`,
     );
     page("form.html", `<!doctype html><input id=t><button id=b>Add</button><ul id=l></ul><script>b.onclick=()=>{const li=document.createElement('li');li.textContent=t.value;l.append(li)}</script>`);
+    const board = (forget: boolean) =>
+      `<!doctype html><style>.col{width:200px;height:150px;border:1px solid}.card{width:100px;height:30px}</style>
+       <div id=todo class=col><div id=c1 class=card draggable=true>Write report</div></div><div id=done class=col></div><script>
+       c1.addEventListener('dragstart', (e) => { ${forget ? "" : "e.dataTransfer.setData('text/plain', 'c1');"} });
+       for (const col of [todo, done]) { col.addEventListener('dragover', (e) => e.preventDefault());
+         col.addEventListener('drop', (e) => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (id) col.append(document.getElementById(id)); }); }
+       </script>`;
+    page("dnd.html", board(false));
+    page("dnd-forgets.html", board(true));
+    page(
+      "pointer.html",
+      `<!doctype html><style>.col{width:200px;height:150px;border:1px solid}.card{width:100px;height:30px;touch-action:none}</style>
+       <div id=todo class=col><div id=c1 class=card>Write report</div></div><div id=done class=col></div><script>
+       let held = null; c1.addEventListener('pointerdown', () => (held = c1));
+       addEventListener('pointerup', (e) => { if (!held) return; const t = document.elementsFromPoint(e.clientX, e.clientY).find((x) => x.classList.contains('col')); if (t) t.append(held); held = null; });
+       </script>`,
+    );
+    page(
+      "persist.html",
+      `<!doctype html><p id=n></p><button id=inc>+</button><script>
+       n.textContent = 'Count ' + (+(localStorage.getItem('n') || 0));
+       inc.onclick = () => { const x = +(localStorage.getItem('n') || 0) + 1; localStorage.setItem('n', x); n.textContent = 'Count ' + x; };
+       </script>`,
+    );
     page(".env", "SECRET=1\n");
     page("leak.html", `<!doctype html><script>fetch('.env').then(r=>document.title='status '+r.status)</script>`);
   });
@@ -182,6 +209,26 @@ describe.skipIf(!browser)("check_page in a real headless browser", () => {
     expect(r.text).toMatch(/moved after loading, then stopped within 1000 ms; did NOT change after the actions/);
     expect(r.text).toMatch(/ended on its own/);
     expect(r.text).not.toMatch(/never changed/);
+  }, 30_000);
+
+  it("drags like a user: HTML5 drag-and-drop with its data, and a drop that does nothing is a problem", async () => {
+    const ok = await check("dnd.html", { actions: [{ drag: "#c1", to: "#done" }] });
+    expect(ok.text).toMatch(/drag #c1 to #done: HTML5 drag-and-drop: the page changed \(0 → 1 elements inside #done\); #done now reads: "Write report"/);
+    expect(ok.text).toMatch(/No problems found/);
+    const broken = await check("dnd-forgets.html", { actions: [{ drag: "#c1", to: "#done" }] });
+    expect(broken.text).toMatch(/NOTHING changed on the page, the drop did nothing/);
+    expect(broken.text).toMatch(/Problems: a drag changed nothing on the page/);
+  }, 30_000);
+
+  it("drags pointer-based widgets with mouse moves", async () => {
+    const r = await check("pointer.html", { actions: [{ drag: "#c1", to: "#done" }] });
+    expect(r.text).toMatch(/mouse drag: the page changed \(0 → 1 elements inside #done\)/);
+  }, 30_000);
+
+  it("reloads in the same profile, so localStorage persistence can be checked", async () => {
+    const r = await check("persist.html", { actions: [{ click: "#inc" }, { click: "#inc" }, { reload: true }] });
+    expect(r.text).toMatch(/reload \(same browser profile/);
+    expect(r.text).toMatch(/Visible text:\nCount 2\b/);
   }, 30_000);
 
   it("clicks and types like a user, and says when a selector matches nothing", async () => {

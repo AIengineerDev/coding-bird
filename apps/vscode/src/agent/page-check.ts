@@ -229,7 +229,13 @@ async function serveFolder(root: string, isSensitive: (p: string) => boolean): P
 
 // ---------- the check ----------
 
-export type PageAction = { click: string } | { type: string; text: string } | { key: string } | { wait: number };
+export type PageAction =
+  | { click: string }
+  | { type: string; text: string }
+  | { key: string }
+  | { wait: number }
+  | { drag: string; to: string }
+  | { reload: true };
 
 export interface CheckPageOptions {
   /** Workspace folder; files are served from here. */
@@ -267,8 +273,19 @@ export function parseActions(v: unknown): PageAction[] {
     if (typeof o.type === "string" && typeof o.text === "string") return { type: o.type, text: o.text };
     if (typeof o.key === "string") return { key: o.key };
     if (typeof o.wait === "number" || typeof o.wait === "string") return { wait: Math.min(Math.max(Number(o.wait) || 0, 0), 5000) };
-    throw new Error(`actions[${i}] must be {click: selector}, {type: selector, text}, {key: "ArrowRight"} or {wait: ms}.`);
+    if (typeof o.drag === "string" && typeof o.to === "string") return { drag: o.drag, to: o.to };
+    if (o.reload === true || o.reload === "true") return { reload: true };
+    throw new Error(`actions[${i}] must be {click: selector}, {type: selector, text}, {key: "ArrowRight"}, {drag: selector, to: selector}, {reload: true} or {wait: ms}.`);
   });
+}
+
+export function actionLabel(a: PageAction): string {
+  if ("click" in a) return `click ${a.click}`;
+  if ("type" in a) return `type into ${a.type}`;
+  if ("key" in a) return `key ${a.key}`;
+  if ("drag" in a) return `drag ${a.drag} to ${a.to}`;
+  if ("reload" in a) return "reload";
+  return `wait ${a.wait} ms`;
 }
 
 const KEY_CODES: Record<string, [string, number, string?]> = {
@@ -440,7 +457,9 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
     const s = <T = { errorText?: string; result?: { value?: unknown } }>(m: string, p: Record<string, unknown> = {}) => race(c.send<T>(m, p, sessionId));
     const requests = new Map<string, string>();
     let loadFired: () => void = () => undefined;
-    const loaded = new Promise<void>((ok) => (loadFired = ok));
+    const nextLoad = () => new Promise<void>((ok) => (loadFired = ok));
+    const loaded = nextLoad();
+    let dragData: unknown;
     c.on((method, p, sid) => {
       if (sid !== sessionId) return;
       if (method === "Runtime.exceptionThrown") {
@@ -467,6 +486,8 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
         if (!p.canceled && p.errorText !== "net::ERR_ABORTED") push(failed, `${p.errorText} ${requests.get(p.requestId ?? "") ?? ""}`.trim());
       } else if (method === "Page.loadEventFired") {
         loadFired();
+      } else if (method === "Input.dragIntercepted") {
+        dragData = (p as { data?: unknown }).data;
       } else if (method === "Page.javascriptDialogOpening") {
         push(dialogs, `[${phase}] ${p.type}: ${String(p.message).slice(0, 200)}`);
         void c.send("Page.handleJavaScriptDialog", { accept: true }, sessionId).catch(() => undefined);
@@ -495,9 +516,82 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
     const idle1 = await sample();
     if (idle1.length) await sleep(500);
     const idle2 = idle1.length ? await sample() : [];
+    type Point = { x: number; y: number; w: number; h: number };
+    const center = (sel: string) =>
+      evaluate<Point | null>(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null;
+        el.scrollIntoView({ block: 'center', inline: 'center' }); const r = el.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }; })()`);
+    // What a drop can change: the page's text and structure, and the target's own contents.
+    const snapshot = (to: string) =>
+      evaluate<{ page: string; target: string; kids: number }>(`(() => { const t = document.querySelector(${JSON.stringify(to)});
+        const b = document.body; let h = 0; const s = b ? b.innerHTML : ''; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+        return { page: h + ':' + s.length, target: t ? t.innerText : '', kids: t ? t.querySelectorAll('*').length : -1 }; })()`);
+    const mouse = (type: string, x: number, y: number, pressed: boolean) =>
+      s("Input.dispatchMouseEvent", { type, x, y, button: pressed || type !== "mouseMoved" ? "left" : "none", buttons: pressed ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 });
+    /**
+     * A user's drag: press on the source, move in steps, release on the target. Chrome hands an HTML5 drag
+     * (draggable + dataTransfer) to us instead of the OS when drags are intercepted; it is then finished
+     * with drag events carrying the page's own data. Pointer- and mouse-based drags just see the moves.
+     */
+    const drag = async (from: string, to: string): Promise<string> => {
+      let a: Point | null | undefined;
+      let b: Point | null | undefined;
+      try {
+        a = await center(from);
+        b = await center(to);
+      } catch (e) {
+        return `bad selector (${e instanceof Error ? e.message : String(e)})`;
+      }
+      if (!a) return `no element matches ${from}`;
+      if (!b) return `no element matches ${to}`;
+      a = (await center(from)) ?? a; // Scrolling to the target may have moved the source.
+      const before = await snapshot(to);
+      dragData = undefined;
+      await s("Input.setInterceptDrags", { enabled: true }).catch(() => undefined);
+      await mouse("mouseMoved", a.x, a.y, false);
+      await mouse("mousePressed", a.x, a.y, true);
+      const steps = 10;
+      let html5 = false;
+      for (let k = 1; k <= steps; k++) {
+        const x = a.x + ((b.x - a.x) * k) / steps;
+        const y = a.y + ((b.y - a.y) * k) / steps;
+        if (dragData === undefined) await mouse("mouseMoved", x, y, true);
+        await sleep(20);
+        if (dragData !== undefined && !html5) html5 = true;
+      }
+      if (html5) {
+        for (const type of ["dragEnter", "dragOver", "drop"]) {
+          await s("Input.dispatchDragEvent", { type, x: b.x, y: b.y, data: dragData, modifiers: 0 });
+          await sleep(30);
+        }
+      }
+      await mouse("mouseReleased", b.x, b.y, true);
+      await s("Input.setInterceptDrags", { enabled: false }).catch(() => undefined);
+      await sleep(200);
+      const after = await snapshot(to);
+      const kind = html5 ? "HTML5 drag-and-drop" : "mouse drag";
+      if (!before || !after) return `${kind} done`;
+      if (before.page === after.page) return `${kind}: NOTHING changed on the page, the drop did nothing`;
+      const kids = before.kids !== after.kids ? ` (${before.kids} → ${after.kids} elements inside ${to})` : "";
+      const text = before.target !== after.target ? `; ${to} now reads: ${JSON.stringify(after.target.slice(0, 200))}` : "";
+      return `${kind}: the page changed${kids}${text}`;
+    };
     for (const [i, a] of actions.entries()) {
-      const label = "click" in a ? `click ${a.click}` : "type" in a ? `type into ${a.type}` : "key" in a ? `key ${a.key}` : `wait ${a.wait} ms`;
+      const label = actionLabel(a);
       phase = `after action ${i + 1}: ${label}`;
+      if ("reload" in a) {
+        const reloaded = nextLoad();
+        await s("Page.reload", {});
+        await Promise.race([reloaded, sleep(8_000)]);
+        await sleep(Math.min(Math.max(waitMs, 300), 1500));
+        actionNotes.push(`${i + 1}. ${label} (same browser profile: localStorage and cookies kept)`);
+        continue;
+      }
+      if ("drag" in a) {
+        actionNotes.push(`${i + 1}. ${label}: ${await drag(a.drag, a.to)}`);
+        await sleep(150);
+        continue;
+      }
       if ("wait" in a) {
         await sleep(a.wait);
         actionNotes.push(`${i + 1}. ${label}`);
@@ -612,6 +706,7 @@ function report(r: {
   if (r.dialogs.length) out.push("Dialogs (accepted):", ...r.dialogs.map((d) => `- ${d}`));
   if (r.actionNotes.length) out.push("Actions:", ...r.actionNotes.map((a) => `- ${a}`));
   if (r.actionNotes.some((a) => /no element matches|bad selector/.test(a))) problems.push("an action's selector matched nothing");
+  if (r.actionNotes.some((a) => /the drop did nothing/.test(a))) problems.push("a drag changed nothing on the page");
   if (r.facts) {
     const f = r.facts;
     out.push(`Page: ${f.buttons} button${f.buttons === 1 ? "" : "s"}, ${f.inputs} input${f.inputs === 1 ? "" : "s"}, ${f.links} link${f.links === 1 ? "" : "s"}, ${f.canvases} canvas${f.canvases === 1 ? "" : "es"}.`);

@@ -231,14 +231,15 @@ export const WRITE_TOOL_SPECS: ToolSpec[] = [
   {
     name: "check_page",
     description:
-      "Load a web page in a headless browser, like a user opening it, and report uncaught errors, console errors, failed requests (404 scripts), the visible text, the buttons and inputs, and whether each <canvas> changes. Use it on every web page or browser app you create or change, before you say it's done. Pass actions to use the page the way a user would: press keys for a game, click the main buttons, type into inputs.",
+      "Load a web page in a headless browser, like a user opening it, and report uncaught errors, console errors, failed requests (404 scripts), the visible text, the buttons and inputs, and whether each <canvas> changes. Use it on every web page or browser app you create or change, before you say it's done. Pass actions to use the page the way a user would: press keys for a game, click the main buttons, type into inputs, drag items, reload to check that data persists.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "The page's HTML file relative to the workspace root (e.g. 'index.html'), or an http://localhost URL of a server that is already running." },
         actions: {
           type: "array",
-          description: 'Steps after the page loads, in order: {"click": "css selector"}, {"type": "css selector", "text": "..."}, {"key": "ArrowRight"} (also Enter, Space, Escape, letters), {"wait": ms}.',
+          description:
+            'Steps after the page loads, in order: {"click": "css selector"}, {"type": "css selector", "text": "..."}, {"key": "ArrowRight"} (also Enter, Space, Escape, letters), {"drag": "css selector", "to": "css selector"} (a real mouse drag; HTML5 drag-and-drop and pointer drags both work), {"reload": true} (reloads, keeping localStorage, to test persistence), {"wait": ms}. Each check_page call starts with a fresh page and empty storage.',
           items: { type: "object" },
         },
         wait_ms: {
