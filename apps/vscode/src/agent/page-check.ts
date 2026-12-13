@@ -318,6 +318,15 @@ const PAGE_FACTS = `(() => {
   };
 })()`;
 
+/** Canvas fingerprints: right after load, after wait_ms, 500 ms later, and after the actions. */
+interface CanvasSamples {
+  atLoad: string[];
+  before: string[];
+  idle: string[];
+  after: string[];
+  waitMs: number;
+}
+
 interface PageFacts {
   title: string;
   text: string;
@@ -384,7 +393,7 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
   const actionNotes: string[] = [];
   let phase = "on load";
   let facts: PageFacts | undefined;
-  let canvas: { idle: string[]; after: string[]; before: string[] } | undefined;
+  let canvas: CanvasSamples | undefined;
   let timedOut = false;
   let navError: string | undefined;
   let launchError: string | undefined;
@@ -472,13 +481,17 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
       return;
     }
     await Promise.race([loaded, new Promise((ok) => setTimeout(ok, 8_000))]);
-    await sleep(waitMs);
     // The page's own scripts produce these values, so their shape is only what the expression returns.
     const evaluate = async <T>(expression: string): Promise<T | undefined> => {
       const r = await s("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       return r.result?.value as T | undefined;
     };
     const sample = async () => (await evaluate<string[]>(CANVAS_SAMPLE)) ?? [];
+    // One sample right after load (and the first frame), so a game that runs and ends during wait_ms is not
+    // mistaken for one that never ran.
+    await sleep(Math.min(100, waitMs));
+    const atLoad = await sample();
+    await sleep(Math.max(0, waitMs - 100));
     const idle1 = await sample();
     if (idle1.length) await sleep(500);
     const idle2 = idle1.length ? await sample() : [];
@@ -527,7 +540,7 @@ export async function checkPage(opts: CheckPageOptions): Promise<PageReport> {
     if (actions.length) await sleep(Math.min(waitMs, 1000));
     phase = "at the end";
     const after = actions.length && idle1.length ? await sample() : [];
-    if (idle1.length) canvas = { before: idle1, idle: idle2, after };
+    if (idle1.length) canvas = { atLoad, before: idle1, idle: idle2, after, waitMs };
     facts = await evaluate<PageFacts>(PAGE_FACTS);
   };
 
@@ -579,7 +592,7 @@ function report(r: {
   dialogs: string[];
   actionNotes: string[];
   facts?: PageFacts;
-  canvas?: { before: string[]; idle: string[]; after: string[] };
+  canvas?: CanvasSamples;
   timedOut: boolean;
   launchError?: string;
 }): PageReport {
@@ -612,14 +625,21 @@ function report(r: {
         out.push(`Canvas ${i + 1}: pixels can't be read (tainted by a cross-origin image).`);
         return;
       }
-      const idle = r.canvas!.idle[i] !== undefined && r.canvas!.idle[i] !== b ? "changes while idle" : "static while idle";
-      const after = r.canvas!.after.length ? (r.canvas!.after[i] !== r.canvas!.idle[i] ? "; changed after the actions" : "; did NOT change after the actions") : "";
+      const c = r.canvas!;
+      const movedThenStopped = c.atLoad[i] !== undefined && c.atLoad[i] !== b && c.idle[i] === b;
+      const idle = c.idle[i] !== undefined && c.idle[i] !== b ? "changes while idle" : movedThenStopped ? `moved after loading, then stopped within ${c.waitMs} ms` : "static while idle";
+      const after = c.after.length ? (c.after[i] !== c.idle[i] ? "; changed after the actions" : "; did NOT change after the actions") : "";
       out.push(`Canvas ${i + 1} (${size}): ${idle}${after}.`);
-      if (r.canvas!.after.length && r.canvas!.after[i] === r.canvas!.idle[i] && r.canvas!.idle[i] === b) {
+      const stillAfter = !c.after.length || c.after[i] === c.idle[i];
+      if (movedThenStopped && stillAfter) {
+        out.push(
+          `Note: canvas ${i + 1} ran and then stopped before the actions. If it is a game, it may have ended on its own (e.g. game over because nobody steered) before your keys arrived: check again with a small wait_ms (e.g. 100) and the keys first, and check what the page shows.`,
+        );
+      } else if (c.after.length && stillAfter && c.idle[i] === b && c.atLoad[i] === b) {
         problems.push(`canvas ${i + 1} never changed, even after the actions: if it is a game or animation, it is not running (or it ended at once)`);
       }
     });
-    if (!r.canvas.after.length && r.canvas.before.every((b, i) => b === r.canvas!.idle[i] && b !== "unreadable")) {
+    if (!r.canvas.after.length && r.canvas.before.every((b, i) => b === r.canvas!.idle[i] && b === r.canvas!.atLoad[i] && b !== "unreadable")) {
       out.push("(Static canvases are expected for a game that waits for input: pass actions, e.g. [{\"key\":\"ArrowRight\"},{\"wait\":800}], to see it move.)");
     }
   }

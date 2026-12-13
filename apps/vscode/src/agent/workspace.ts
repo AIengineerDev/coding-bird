@@ -241,7 +241,10 @@ export const WRITE_TOOL_SPECS: ToolSpec[] = [
           description: 'Steps after the page loads, in order: {"click": "css selector"}, {"type": "css selector", "text": "..."}, {"key": "ArrowRight"} (also Enter, Space, Escape, letters), {"wait": ms}.',
           items: { type: "object" },
         },
-        wait_ms: { type: "integer", description: "How long the page runs after loading before it is checked. Default 1500, at most 10000." },
+        wait_ms: {
+          type: "integer",
+          description: "How long the page runs after loading before it is checked and the actions start. Default 1500, at most 10000. Use a small value (e.g. 100) for a game that starts by itself, so your keys arrive before it ends.",
+        },
       },
       required: ["path"],
     },

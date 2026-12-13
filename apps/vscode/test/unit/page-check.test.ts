@@ -137,6 +137,11 @@ describe.skipIf(!browser)("check_page in a real headless browser", () => {
        addEventListener('keydown',e=>{if(e.key==='ArrowRight')on=true});
        setInterval(()=>{if(!on)return;g.clearRect(0,0,40,40);g.fillRect(x=(x+3)%40,0,4,4)},40)</script>`,
     );
+    page(
+      "runs-out.html",
+      `<!doctype html><canvas id=c width=40 height=40></canvas><script>let x=0;const g=c.getContext('2d');
+       const t=setInterval(()=>{g.fillRect(x+=4,0,4,4);if(x>=16)clearInterval(t)},30)</script>`,
+    );
     page("form.html", `<!doctype html><input id=t><button id=b>Add</button><ul id=l></ul><script>b.onclick=()=>{const li=document.createElement('li');li.textContent=t.value;l.append(li)}</script>`);
     page(".env", "SECRET=1\n");
     page("leak.html", `<!doctype html><script>fetch('.env').then(r=>document.title='status '+r.status)</script>`);
@@ -171,6 +176,13 @@ describe.skipIf(!browser)("check_page in a real headless browser", () => {
     expect(game.text).toMatch(/static while idle; changed after the actions/);
     expect(game.text).toMatch(/No problems found/);
   }, 60_000);
+
+  it("tells a game that ran and ended during the wait from one that never ran", async () => {
+    const r = await check("runs-out.html", { waitMs: 1000, actions: [{ key: "ArrowRight" }, { wait: 200 }] });
+    expect(r.text).toMatch(/moved after loading, then stopped within 1000 ms; did NOT change after the actions/);
+    expect(r.text).toMatch(/ended on its own/);
+    expect(r.text).not.toMatch(/never changed/);
+  }, 30_000);
 
   it("clicks and types like a user, and says when a selector matches nothing", async () => {
     const r = await check("form.html", { actions: [{ type: "#t", text: "milk" }, { click: "#b" }, { click: "#nope" }] });
