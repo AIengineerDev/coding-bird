@@ -280,3 +280,32 @@ describe("edit argument spellings", () => {
     expect(() => editList({ path: "a", new_text: "y" })).toThrow(/old_text/);
   });
 });
+
+describe("polite change requests after a symptom", () => {
+  it("treats a polite ask to fix as a change, in any sentence", () => {
+    expect(classifyIntent("When I compute std of [2, 4, 4, 4, 5, 5, 7, 9] I get the wrong number. Can you find out why and fix it?")).toBe("change");
+    expect(classifyIntent("The tests are failing, could you look into it and fix them?")).toBe("change");
+    expect(classifyIntent("It crashes on empty input. Could you please fix it?")).toBe("change");
+    expect(classifyIntent("The page is blank and can you add a loading state?")).toBe("change");
+    expect(classifyIntent("my spreadsheet says the standard deviation of 2, 4, 4, 4, 5, 5, 7, 9 is about 2.14, but this library gives me a different number. a bunch of tests are failing too. can you find out why and fix it?")).toBe("change");
+  });
+
+  it("keeps questions and advice as questions", () => {
+    expect(classifyIntent("It crashes on empty input. Can you explain why?")).toBe("question");
+    expect(classifyIntent("how would you fix the merge bug?")).toBe("question");
+    expect(classifyIntent("Could you suggest how to fix that?")).toBe("question");
+    expect(classifyIntent("Do you have suggestion how fix that?")).toBe("question");
+  });
+});
+
+describe("checking web pages", () => {
+  it("tells a writing agent to check pages, not only module tests", () => {
+    const p = systemPrompt({
+      workspaceName: "w", root: "/w", otherFolders: [], git: undefined, topLevel: [], fileCount: 1,
+      standards: { instructions: [], nested: [], configs: [], scripts: [], packageManager: undefined } as never,
+      toolsEnabled: true, canWrite: true, date: "2026-12-13",
+    });
+    expect(p).toContain("node --check");
+    expect(p).toContain("runs on load");
+  });
+});
