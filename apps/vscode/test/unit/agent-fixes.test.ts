@@ -15,7 +15,7 @@ import {
   systemPrompt,
 } from "../../src/agent/agent.js";
 import { classifyIntent, intentNote } from "../../src/agent/intent.js";
-import { applyEdit, WorkspaceTools } from "../../src/agent/workspace.js";
+import { applyEdit, editList, WorkspaceTools } from "../../src/agent/workspace.js";
 
 let root: string;
 let remote: string;
@@ -262,5 +262,53 @@ describe("stopping", () => {
     ];
     closeOpenToolCalls(messages);
     expect(messages).toHaveLength(2);
+  });
+});
+
+describe("edit argument spellings", () => {
+  it("accepts old_string/new_string and old_str/new_str as old_text/new_text", () => {
+    expect(editList({ path: "a", old_string: "x", new_string: "y" })).toEqual([{ oldText: "x", newText: "y" }]);
+    expect(editList({ path: "a", old_str: "x", new_str: "" })).toEqual([{ oldText: "x", newText: "" }]);
+    expect(editList({ path: "a", edits: [{ old_string: "a", new_string: "b" }] })).toEqual([{ oldText: "a", newText: "b" }]);
+  });
+
+  it("prefers old_text/new_text when both spellings are sent", () => {
+    expect(editList({ old_text: "x", old_string: "z", new_text: "y" })).toEqual([{ oldText: "x", newText: "y" }]);
+  });
+
+  it("still names old_text when nothing usable is sent", () => {
+    expect(() => editList({ path: "a", new_text: "y" })).toThrow(/old_text/);
+  });
+});
+
+describe("polite change requests after a symptom", () => {
+  it("treats a polite ask to fix as a change, in any sentence", () => {
+    expect(classifyIntent("When I compute std of [2, 4, 4, 4, 5, 5, 7, 9] I get the wrong number. Can you find out why and fix it?")).toBe("change");
+    expect(classifyIntent("The tests are failing, could you look into it and fix them?")).toBe("change");
+    expect(classifyIntent("It crashes on empty input. Could you please fix it?")).toBe("change");
+    expect(classifyIntent("The page is blank and can you add a loading state?")).toBe("change");
+    expect(classifyIntent("my spreadsheet says the standard deviation of 2, 4, 4, 4, 5, 5, 7, 9 is about 2.14, but this library gives me a different number. a bunch of tests are failing too. can you find out why and fix it?")).toBe("change");
+  });
+
+  it("keeps questions and advice as questions", () => {
+    expect(classifyIntent("It crashes on empty input. Can you explain why?")).toBe("question");
+    expect(classifyIntent("how would you fix the merge bug?")).toBe("question");
+    expect(classifyIntent("Could you suggest how to fix that?")).toBe("question");
+    expect(classifyIntent("Do you have suggestion how fix that?")).toBe("question");
+  });
+});
+
+describe("checking web pages", () => {
+  it("tells a writing agent to check pages, not only module tests", () => {
+    const p = systemPrompt({
+      workspaceName: "w", root: "/w", otherFolders: [], git: undefined, topLevel: [], fileCount: 1,
+      standards: { instructions: [], nested: [], configs: [], scripts: [], packageManager: undefined } as never,
+      toolsEnabled: true, canWrite: true, date: "2026-12-13",
+    });
+    expect(p).toContain("node --check");
+    expect(p).toContain("runs on load");
+    expect(p).toContain("list every feature the user asked for");
+    expect(p).toContain("exercise each one with check_page actions");
+    expect(p).toContain('environment: "jsdom"');
   });
 });

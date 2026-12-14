@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-12, pre-release)
+
+- Conservative model defaults: gpt-oss-20b for supported 32 GB+ Apple Silicon / 24 GB+ single NVIDIA GPU configurations; Nemotron requires 128 GB unified memory or 96 GB on one GPU. Unknown hardware, custom endpoints, and contexts above 32K require explicit model selection.
+- US-only bundled recommendations with checked source identifiers; removed unsupported/unverified catalog defaults.
+- Planning-only turns hide mutating tools and reject edits and shell calls at execution, including unsolicited model calls.
+- Corrected privacy and execution-boundary claims; untrusted workspaces are disabled and Ask first remains the default.
+- Added release regression checks and packaged-extension smoke validation.
+
 
 - Added a colorful status-text shimmer with light-theme colors and reduced-motion/forced-color fallbacks.
 

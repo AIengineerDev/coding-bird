@@ -26,6 +26,8 @@ export interface Settings {
   chatMaxSteps: number;
   /** Whether the agent may edit files and run commands, and which of those wait for the user's OK. */
   chatPermissions: Permissions;
+  /** Browser check_page drives; empty: one found on the machine. */
+  chatBrowserPath: string;
   autocompleteModel: string;
   timeoutMs: number;
 }
@@ -85,6 +87,7 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
     chatAgent: typeof agent === "boolean" ? agent : true,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 80,
     chatPermissions: (PERMISSIONS as string[]).includes(perms ?? "") ? (perms as Permissions) : "ask",
+    chatBrowserPath: (cfg.get<string>("chat.browserPath") ?? "").trim(),
     autocompleteModel: (cfg.get<string>("autocomplete.model") ?? "").trim(),
     timeoutMs: Math.max(5, typeof seconds === "number" && Number.isFinite(seconds) ? seconds : 120) * 1000,
   };

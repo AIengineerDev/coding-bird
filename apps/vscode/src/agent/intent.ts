@@ -36,6 +36,10 @@ export function classifyIntent(message: string): Intent {
   if (sentences.some((s) => !s.endsWith("?") && startsWithDo(s))) return "change";
   const asks = sentences.some((s) => s.endsWith("?"));
 
+  // "The std is wrong. Can you find out why and fix it?" A polite request to change something, in any sentence or
+  // clause, is a change request even when it ends with a question mark.
+  if (!ADVICE.test(text) && clauses(sentences).some(politeChange)) return "change";
+
   const polite = POLITE.exec(text);
   if (polite) {
     // "Can you fix it?" asks for the change; "could you explain why?" asks a question.
@@ -47,9 +51,25 @@ export function classifyIntent(message: string): Intent {
     if (startsWithDo(text) && !ADVICE.test(text)) return "change";
     return "question";
   }
-  if (LOOK.test(text)) return /\b(and|then)\s+(please\s+)?(fix|add|change|update|implement|apply|make|remove|write)\b/i.test(text) ? "change" : "analysis";
+  if (LOOK.test(text)) return AND_DO.test(text) ? "change" : "analysis";
   return "change";
 }
+
+/** Sentences split further at commas and at "and"/"so" that start a new request. */
+function clauses(sentences: string[]): string[] {
+  return sentences.flatMap((s) => s.split(/,\s*|\s+(?:and|so)\s+(?=(?:please\s+)?(?:can|could|would|will)\s+(?:you|u)\b)/i));
+}
+
+/** "Can you fix it", "could you find out why and fix it": a polite ask whose verb, or a later "and <verb>", is a change. */
+function politeChange(clause: string): boolean {
+  const p = POLITE.exec(clause.trim());
+  if (!p) return false;
+  const rest = clause.trim().slice(p[0].length);
+  return DO_START.test(rest) || AND_DO.test(rest);
+}
+
+/** "... and fix it", "... then add a test": a change requested after looking. */
+const AND_DO = /\b(and|then)\s+(please\s+)?(fix|add|change|update|implement|apply|make|remove|write|rename|refactor|delete|replace)\b/i;
 
 /** A sentence that starts with a verb asking for a change. */
 const DO_START = new RegExp(`^${DO.source}`, "i");

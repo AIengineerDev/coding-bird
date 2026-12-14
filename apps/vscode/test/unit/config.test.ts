@@ -18,6 +18,7 @@ describe("readSettings", () => {
       chatAgent: true,
       chatMaxSteps: 80,
       chatPermissions: "ask",
+      chatBrowserPath: "",
       autocompleteModel: "",
       timeoutMs: 120_000,
     });

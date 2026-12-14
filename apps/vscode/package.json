@@ -175,6 +175,11 @@
           "default": "ask",
           "markdownDescription": "Whether the chat model may edit files and run commands in the workspace, and what waits for your OK. Edits go through VS Code, so in a file open in the editor you can undo them with Cmd+Z."
         },
+        "codingbird.chat.browserPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Chrome, Chromium, Edge or Brave executable the agent's `check_page` tool runs headless to load web pages it built. Empty: the first one found in the usual install locations (or `$CHROME_PATH`)."
+        },
         "codingbird.autocomplete.model": {
           "type": "string",
           "default": "",

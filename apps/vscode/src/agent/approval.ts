@@ -16,7 +16,8 @@ export type ApprovalKind = "edit" | "command";
 
 export function approvalKind(tool: string): ApprovalKind | undefined {
   if (tool === "edit_file" || tool === "write_file") return "edit";
-  if (tool === "run_command") return "command";
+  // check_page runs the page's own scripts in a browser, so it is approved like a command.
+  if (tool === "run_command" || tool === "check_page") return "command";
   return undefined;
 }
 
