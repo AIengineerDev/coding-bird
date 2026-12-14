@@ -1,8 +1,22 @@
 import { build, context } from "esbuild";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 const args = new Set(process.argv.slice(2));
 const production = args.has("--production");
+
+// Reject Marketplace-invalid icons before creating a release bundle.
+if (production && !args.has("--tests")) {
+  const directory = fileURLToPath(new URL(".", import.meta.url));
+  const { icon } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+  if (typeof icon !== "string" || !icon) throw new Error("Missing 'icon' field in package.json");
+  const info = statSync(join(directory, icon), { throwIfNoEntry: false });
+  if (!info?.isFile()) throw new Error(`Extension icon is missing or not a file: ${icon}`);
+  if (info.size > 1024 * 1024) {
+    throw new Error(`Extension icon exceeds the Marketplace limit of 1024 KB: ${icon} (${info.size} bytes). Resize or compress it before packaging.`);
+  }
+}
 
 /** @type {import('esbuild').BuildOptions} */
 const common = {
