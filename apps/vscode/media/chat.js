@@ -136,7 +136,7 @@
   }
 
   // ---------- working indicator ----------
-  // One row under the running turn: an animated ring, what the agent is doing, and the time since the turn began.
+  // One row under the running turn: a flying bird, what the agent is doing, and the time since the turn began.
 
   function fmtElapsed(ms) {
     const sec = Math.floor(ms / 1000);
@@ -150,7 +150,14 @@
     el.className = "working";
     el.setAttribute("role", "status");
     el.setAttribute("aria-live", "polite");
-    el.innerHTML = `<span class="spinner" aria-hidden="true"></span><span class="working-label"></span><span class="working-time">0s</span>`;
+    el.innerHTML =
+      `<span class="flight" aria-hidden="true"><svg viewBox="0 0 48 36" focusable="false">` +
+      `<g class="flight-trail"><path d="M2 14h7M0 19h5M2 24h6"/></g>` +
+      `<g class="flight-bird"><path class="flight-body" d="M13 21 5 18l3 8 6-2c5 7 16 7 21-1 5-1 7-5 4-9-3-4-9-3-12 1l-5 5Z"/>` +
+      `<path class="flight-beak" d="m39 16 7 4-8 1Z"/>` +
+      `<path class="flight-wing" d="M25 24C16 23 10 13 11 5c9 1 18 9 18 17Z"/>` +
+      `<circle class="flight-eye" cx="35" cy="16" r="1.3"/></g></svg></span>` +
+      `<span class="working-label"></span><span class="working-time" aria-hidden="true">0s</span>`;
     turn.el.querySelector(".stats").before(el);
     const w = { el, label: el.querySelector(".working-label"), time: el.querySelector(".working-time"), started: Date.now(), phase: "" };
     w.timer = setInterval(() => (w.time.textContent = fmtElapsed(Date.now() - w.started)), 250);

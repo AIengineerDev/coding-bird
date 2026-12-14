@@ -356,19 +356,56 @@ pre.approval-body {
 .working[data-phase="approve"] {
   --accent: var(--vscode-editorWarning-foreground, #cca700);
 }
-.spinner {
-  position: relative;
+.flight {
   flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 0deg, transparent 40deg, var(--accent) 360deg);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
-  animation: working-spin 0.85s linear infinite;
+  display: inline-flex;
+  width: 36px;
+  height: 28px;
+  color: var(--accent);
 }
-.working[data-phase="approve"] .spinner {
-  animation-duration: 2.4s;
+.flight svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.flight-body,
+.flight-beak {
+  fill: currentColor;
+}
+.flight-eye {
+  fill: var(--vscode-editor-background, #fff);
+}
+.flight-wing {
+  fill: color-mix(in srgb, currentColor 75%, var(--vscode-foreground, #fff));
+  transform-origin: 26px 23px;
+  animation: bird-flap 700ms ease-in-out infinite;
+}
+.flight-bird {
+  transform-origin: 26px 20px;
+  animation: bird-hover 1.8s ease-in-out infinite;
+}
+.flight-trail {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  animation: bird-trail 1.2s ease-out infinite;
+}
+.working[data-phase="think"] .flight-wing {
+  animation-duration: 460ms;
+}
+.working[data-phase="approve"] .flight-wing,
+.working[data-phase="approve"] .flight-bird,
+.working[data-phase="approve"] .flight-trail {
+  animation: none;
+}
+.working[data-phase="approve"] .flight-trail {
+  opacity: 0;
+}
+.working[data-phase="approve"] .working-label {
+  animation: none;
+  color: var(--vscode-descriptionForeground);
+  background: none;
 }
 .working-label {
   min-width: 0;
@@ -401,10 +438,18 @@ pre.approval-body {
 .working-time::before {
   content: "· ";
 }
-@keyframes working-spin {
-  to {
-    transform: rotate(360deg);
-  }
+@keyframes bird-flap {
+  0%, 100% { transform: rotate(-12deg) scaleY(1); }
+  50% { transform: rotate(12deg) scaleY(-0.45); }
+}
+@keyframes bird-hover {
+  0%, 100% { transform: translateY(1px) rotate(-3deg); }
+  50% { transform: translateY(-2px) rotate(3deg); }
+}
+@keyframes bird-trail {
+  0% { transform: translateX(3px); opacity: 0; }
+  30% { opacity: 0.5; }
+  100% { transform: translateX(-3px); opacity: 0; }
 }
 @keyframes working-shimmer {
   from {
@@ -422,19 +467,17 @@ pre.approval-body {
 }
 @media (prefers-reduced-motion: reduce) {
   .working,
-  .working-label {
+  .working-label,
+  .flight-wing,
+  .flight-bird,
+  .flight-trail {
     animation: none;
   }
   .working-label {
     color: var(--vscode-descriptionForeground);
     background: none;
   }
-  .spinner {
-    animation: working-pulse 1.6s ease-in-out infinite;
-  }
-  @keyframes working-pulse {
-    50% {
-      opacity: 0.35;
-    }
+  .flight-trail {
+    opacity: 0;
   }
 }
