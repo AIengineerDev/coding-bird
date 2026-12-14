@@ -43,14 +43,24 @@ Example explicit configuration:
 
 If the model is missing, pull the exact tag shown in settings or select one already installed. If the server is unreachable, start it and check the configured endpoint. On memory errors, choose a smaller model or reduce context. Model startup can take a while; performance depends heavily on hardware, runtime, model, and context.
 
-## Permissions and execution boundaries
+## Permission modes
 
-- **Read only:** file/search/Git inspection; no file edits or shell commands.
-- **Ask first** (default): every edit and command requires approval unless you allow that kind for the conversation.
-- **Auto-edit:** edits apply immediately; commands require approval.
-- **Auto:** edits and commands run immediately unless they match a command risk check. Use only with trusted projects.
+The permission selector controls what Coding Bird may do without your approval. It does not change the selected model or its intelligence. All four modes allow workspace inspection through the available read, search, and Git inspection tools.
 
-Command risk checks are best-effort pattern matching, **not a sandbox**. Shell commands run with your operating-system permissions, may inherit environment variables, and can access files or networks beyond the workspace. A project test script can also execute arbitrary code. Prefer Ask first. Coding Bird is disabled in untrusted workspaces.
+| Mode | Create or edit files | Run shell commands | When to use it |
+| --- | --- | --- | --- |
+| **Read only** | Blocked | Blocked | Ask questions, review code, or explore a project without changes. |
+| **Ask first** (default) | Requires approval | Requires approval | Review proposed edits and commands before they run. |
+| **Auto-edit** | Automatic | Requires approval | Let the assistant write code while you control command execution. |
+| **Auto** | Automatic | Automatic unless flagged as risky | Delegate implementation and tests in a trusted project. |
+
+In **Ask first** and **Auto-edit**, choosing **allow for this chat** can skip subsequent prompts for that action category (edits or commands). Commands flagged by the risk checks still require approval, even after a category is allowed. Some narrowly recognized cleanup of files created by the agent in the current chat is exempt from the risk prompt.
+
+For example, a request to fix a bug and run tests will produce suggestions in **Read only**, request approval for both edits and commands in **Ask first**, apply edits but ask before running tests in **Auto-edit**, and normally do both automatically in **Auto**. Recognized planning-only requests block edits and shell commands for that turn regardless of the selected mode.
+
+Start with **Ask first**. Choose **Auto-edit** when you are comfortable with immediate file edits but still want to review commands.
+
+**Auto is not a sandbox.** Risk checks use best-effort patterns and cannot detect every dangerous command. Shell commands run with your operating-system permissions and inherited environment, and can access files and networks beyond the workspace. Even a test script can execute arbitrary code. Coding Bird is disabled in untrusted workspaces.
 
 Direct file tools restrict paths to the workspace and exclude common secret filenames. These filters cannot identify every secret and do not restrict approved shell commands or their output. Do not rely on them as a guarantee that sensitive data will never enter model context.
 

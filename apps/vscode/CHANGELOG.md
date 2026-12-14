@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a colorful status-text shimmer with light-theme colors and reduced-motion/forced-color fallbacks.
+
 - Expanded recommendations to US/EU developers: Devstral Small 2, Mistral Small 3.2, and Nemotron 3 Nano, with local setup instructions and model-specific thinking compatibility. Existing automatic defaults are unchanged.
 
 - Replaced the chat activity spinner with a flying bird: flapping wings, gentle hovering, and motion trails. The bird rests while approval is pending and stays still when reduced motion is enabled.

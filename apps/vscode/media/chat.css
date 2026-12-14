@@ -414,18 +414,18 @@ pre.approval-body {
   text-overflow: ellipsis;
   background: linear-gradient(
     90deg,
-    var(--vscode-descriptionForeground) 0%,
-    var(--vscode-descriptionForeground) 35%,
-    var(--vscode-foreground) 50%,
-    var(--vscode-descriptionForeground) 65%,
-    var(--vscode-descriptionForeground) 100%
+    #67d9ef 0%,
+    #bda1ff 25%,
+    #f799ce 50%,
+    #f3cd7a 75%,
+    #67d9ef 100%
   );
-  background-size: 250% 100%;
-  background-repeat: no-repeat;
+  background-size: 200% 100%;
+  background-repeat: repeat;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: working-shimmer 2.2s linear infinite;
+  animation: working-shimmer 3s linear infinite;
 }
 .working[data-phase="tool"] .working-label {
   font-family: var(--vscode-editor-font-family);
@@ -479,5 +479,19 @@ pre.approval-body {
   }
   .flight-trail {
     opacity: 0;
+  }
+}
+
+/* Darker colors stay readable on light editor backgrounds. */
+@media (prefers-reduced-motion: no-preference) {
+body.vscode-light .working:not([data-phase="approve"]) .working-label {
+  background-image: linear-gradient(90deg, #006c83 0%, #6840b5 25%, #ac246c 50%, #815900 75%, #006c83 100%);
+}
+}
+@media (forced-colors: active) {
+  .working .working-label {
+    animation: none;
+    background: none;
+    color: CanvasText;
   }
 }
