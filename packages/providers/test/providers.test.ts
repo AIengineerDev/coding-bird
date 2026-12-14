@@ -256,3 +256,27 @@ describe("tool calling", () => {
     expect(server.requests[0]!.body).not.toHaveProperty("tools");
   });
 });
+
+
+describe("catalog model thinking compatibility", () => {
+  it.each([
+    ["devstral-small-2:24b", "medium", undefined],
+    ["devstral-small-2", true, undefined],
+    ["mistral-small3.2:24b", false, undefined],
+    ["nemotron-3-nano:30b", "medium", true],
+    ["nemotron-3-nano:30b", false, false],
+    ["gpt-oss:20b", "medium", "medium"],
+    ["custom/model:latest", "medium", "medium"],
+  ] as const)("normalizes %s with think=%s", async (model, think, expected) => {
+    const mock = await startMockServer({ models: [model], chatReply: "ok" });
+    try {
+      const p = createProvider({ kind: "ollama", baseUrl: mock.url });
+      expect(await collect(p.chat({ model, messages: [], think }))).toBe("ok");
+      const body = mock.requests[0]!.body;
+      if (expected === undefined) expect(body).not.toHaveProperty("think");
+      else expect(body).toHaveProperty("think", expected);
+    } finally {
+      await mock.close();
+    }
+  });
+});

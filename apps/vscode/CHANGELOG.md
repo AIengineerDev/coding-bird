@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Expanded recommendations to US/EU developers: Devstral Small 2, Mistral Small 3.2, and Nemotron 3 Nano, with local setup instructions and model-specific thinking compatibility. Existing automatic defaults are unchanged.
+
+- Replaced the chat activity spinner with a flying bird: flapping wings, gentle hovering, and motion trails. The bird rests while approval is pending and stays still when reduced motion is enabled.
+
 ## 0.1.1 (2026-12-12, pre-release)
 
 - Conservative model defaults: gpt-oss-20b for supported 32 GB+ Apple Silicon / 24 GB+ single NVIDIA GPU configurations; Nemotron requires 128 GB unified memory or 96 GB on one GPU. Unknown hardware, custom endpoints, and contexts above 32K require explicit model selection.

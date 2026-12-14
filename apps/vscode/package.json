@@ -1,7 +1,7 @@
 {
   "name": "coding-bird",
   "displayName": "Coding Bird",
-  "description": "Early-access, free local-first coding agent. Create and edit code, run tests and inspect Git with US-developed open-weight model recommendations.",
+  "description": "Early-access, free local-first coding agent. Create and edit code, run tests and inspect Git with US/EU-developed open-weight model recommendations.",
   "version": "0.1.1",
   "publisher": "aiengineerdev",
   "license": "MIT",

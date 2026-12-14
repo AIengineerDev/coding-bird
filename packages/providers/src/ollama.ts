@@ -53,6 +53,7 @@ export class OllamaProvider implements Provider {
   }
 
   async *chat(req: ChatRequest): AsyncIterable<string> {
+    const think = ollamaThinking(req.model, req.think);
     const res = await request(
       this.ctx,
       "POST",
@@ -62,7 +63,7 @@ export class OllamaProvider implements Provider {
         messages: req.messages.map(toOllamaMessage),
         stream: true,
         ...(req.tools?.length ? { tools: req.tools.map((t) => ({ type: "function", function: t })) } : {}),
-        ...(req.think !== undefined ? { think: req.think } : {}),
+        ...(think !== undefined ? { think } : {}),
         ...(req.keepAlive ? { keep_alive: req.keepAlive } : {}),
         options: options(req),
       },
@@ -198,4 +199,12 @@ export function parseArgs(raw: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Normalize only known local families; custom models retain their requested behavior. */
+function ollamaThinking(model: string, think: ChatRequest["think"]): ChatRequest["think"] {
+  const family = model.toLowerCase().split(":")[0];
+  if (family === "devstral-small-2" || family === "mistral-small3.2") return undefined;
+  if (family === "nemotron-3-nano" && typeof think === "string") return true;
+  return think;
 }

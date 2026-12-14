@@ -26,11 +26,11 @@ describe("bundled manifest", () => {
     expect(BUNDLED_MANIFEST.profiles.map((p) => p.id)).toEqual(["gpu-24gb", "workstation"]);
   });
 
-  it("uses only verified US models with allowed licenses", () => {
+  it("uses only verified US or EU models with allowed licenses", () => {
     for (const m of BUNDLED_MANIFEST.models) {
-      expect(m.origin).toBe("US");
+      expect(["US", "EU"]).toContain(m.origin);
       expect(m.verified).toBe(true);
-      expect(["Apache-2.0", "MIT", "OpenMDW-1.0", "OpenMDW-1.1"]).toContain(m.license);
+      expect(["Apache-2.0", "MIT", "OpenMDW-1.0", "OpenMDW-1.1", "NVIDIA-Nemotron-Open-Model-License"]).toContain(m.license);
     }
   });
 });
@@ -38,10 +38,16 @@ describe("bundled manifest", () => {
 describe("policy checks", () => {
   const clone = (): Manifest => structuredClone(BUNDLED_MANIFEST);
 
+  it("accepts EU publishers through the runtime parser", () => {
+    const m = clone();
+    m.models[0]!.origin = "EU";
+    expect(validateManifest(m)).toEqual([]);
+  });
+
   it("rejects a disallowed origin", () => {
     const m = clone();
-    (m.models[0] as { origin: string }).origin = "EU";
-    expect(validateManifest(m).join()).toMatch(/origin "EU" is not allowed/);
+    (m.models[0] as { origin: string }).origin = "CN";
+    expect(validateManifest(m).join()).toMatch(/origin "CN" is not allowed/);
   });
 
   it("rejects a license with commercial restrictions", () => {

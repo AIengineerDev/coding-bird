@@ -62,7 +62,7 @@ Coding Bird does not collect telemetry. API keys for inference endpoints are sto
 
 ## Model policy
 
-The bundled catalog contains verified source identifiers for US-developed models from OpenAI, NVIDIA, and IBM under Apache 2.0 or OpenMDW licenses. “US-developed” refers to the model developer, not training-data origin or hosting location. Custom model names and endpoints are user-controlled and are not restricted by this catalog policy.
+The bundled catalog contains verified source identifiers for US- or EU-developed models from OpenAI, NVIDIA, IBM, and Mistral AI under Apache 2.0, OpenMDW, or the NVIDIA Nemotron Open Model License. “US- or EU-developed” refers to the model developer, not training-data origin or hosting location. Custom model names and endpoints are user-controlled and are not restricted by this catalog policy.
 
 Publisher sources: [gpt-oss](https://github.com/openai/gpt-oss), [Nemotron 3.5 Super](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16), [Granite FIM base](https://huggingface.co/ibm-granite/granite-4.1-3b-base). Granite is cataloged for experimental FIM testing; automatic inline completion is not available yet.
 
@@ -79,3 +79,17 @@ Report problems through [GitHub Issues](https://github.com/AIengineerDev/coding-
 ## License
 
 [MIT](https://github.com/AIengineerDev/coding-bird/blob/main/LICENSE)
+
+### Additional US and EU models
+
+Install one model, then select its installed name in the chat model selector (or set `codingbird.chat.model`). The selector lists models installed on the configured backend; catalog entries do not download weights automatically. Existing automatic defaults are unchanged.
+
+| Model | Developer | Local install command | Approximate download |
+| --- | --- | --- | --- |
+| Devstral Small 2 — coding-focused agent | Mistral AI, France (EU) | `ollama pull devstral-small-2:24b` | 15 GB |
+| Mistral Small 3.2 — general chat and tools | Mistral AI, France (EU) | `ollama pull mistral-small3.2:24b` | 15 GB |
+| Nemotron 3 Nano — smaller reasoning agent | NVIDIA, US | `ollama pull nemotron-3-nano:30b` | 18–24 GB |
+
+These are download estimates, not total RAM requirements. Start with a modest context and leave memory for the runtime and other applications. Devstral Small 2 requires Ollama 0.13.3 or later. Coding Bird omits the unsupported thinking option for these Mistral models and maps reasoning levels to boolean thinking for Nano. Source identifiers and declared capabilities are verified; this is not an end-to-end coding benchmark for each model.
+
+Sources: [Devstral model card](https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512), [Devstral Ollama](https://ollama.com/library/devstral-small-2), [Mistral Small model card](https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506), [Mistral Ollama](https://ollama.com/library/mistral-small3.2), [Nano model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16), [Nano Ollama](https://ollama.com/library/nemotron-3-nano), [Nano license](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-nemotron-open-model-license/).

@@ -2,7 +2,7 @@
   "$schema": "./schema/manifest.schema.json",
   "version": 1,
   "updated": "2026-12-12",
-  "notes": "US-developed models only. Source names and licenses checked against publisher model cards. Hardware defaults are conservative suggestions for a 32K context, not guarantees of available memory. Custom endpoints and models remain user-controlled.",
+  "notes": "US- or EU-developed models only. Origin identifies the publisher, not training-data provenance. Source names and licenses checked against publisher model cards. Hardware defaults are conservative suggestions for a 32K context, not guarantees of available memory. Custom endpoints and models remain user-controlled.",
   "models": [
     {
       "id": "granite-4.1-3b-base",
@@ -83,6 +83,69 @@
       },
       "verified": true,
       "notes": "OpenMDW-1.1. Ollama package approximately 80-90 GB; automatic selection requires 128 GB Apple unified memory or 96 GB on one detected GPU. Runtime and context overhead vary."
+    },
+    {
+      "id": "devstral-small-2",
+      "displayName": "Devstral Small 2 (24B)",
+      "vendor": "Mistral AI",
+      "origin": "EU",
+      "license": "Apache-2.0",
+      "roles": [
+        "chat",
+        "agent"
+      ],
+      "fim": false,
+      "toolCalling": true,
+      "contextTokens": 262144,
+      "approxSizeGb": 15,
+      "sources": {
+        "ollama": "devstral-small-2:24b",
+        "huggingface": "mistralai/Devstral-Small-2-24B-Instruct-2512"
+      },
+      "verified": true,
+      "notes": "France-based developer. Coding-specialized agent model. Requires Ollama 0.13.3 or later. Explicit selection; leave memory headroom for context. No thinking parameter."
+    },
+    {
+      "id": "mistral-small-3.2",
+      "displayName": "Mistral Small 3.2 (24B)",
+      "vendor": "Mistral AI",
+      "origin": "EU",
+      "license": "Apache-2.0",
+      "roles": [
+        "chat",
+        "agent"
+      ],
+      "fim": false,
+      "toolCalling": true,
+      "contextTokens": 131072,
+      "approxSizeGb": 15,
+      "sources": {
+        "ollama": "mistral-small3.2:24b",
+        "huggingface": "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+      },
+      "verified": true,
+      "notes": "France-based developer. General chat and tool-calling alternative for coding assistance. Explicit selection; no thinking parameter."
+    },
+    {
+      "id": "nemotron-3-nano-30b",
+      "displayName": "Nemotron 3 Nano (30B, ~3B active)",
+      "vendor": "NVIDIA",
+      "origin": "US",
+      "license": "NVIDIA-Nemotron-Open-Model-License",
+      "roles": [
+        "chat",
+        "agent"
+      ],
+      "fim": false,
+      "toolCalling": true,
+      "contextTokens": 1048576,
+      "approxSizeGb": 24,
+      "sources": {
+        "ollama": "nemotron-3-nano:30b",
+        "huggingface": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
+      },
+      "verified": true,
+      "notes": "Smaller reasoning and tool-calling alternative to Super. Ollama packages vary around 18-24 GB before runtime/context overhead. Explicit selection; use boolean thinking. NVIDIA publisher origin does not imply exclusively US training data."
     }
   ],
   "profiles": [
@@ -99,10 +162,18 @@
           "model": "granite-4.1-3b-base"
         },
         "chat": {
-          "model": "gpt-oss-20b"
+          "model": "gpt-oss-20b",
+          "alternatives": [
+            "devstral-small-2",
+            "mistral-small-3.2"
+          ]
         },
         "agent": {
-          "model": "gpt-oss-20b"
+          "model": "gpt-oss-20b",
+          "alternatives": [
+            "devstral-small-2",
+            "mistral-small-3.2"
+          ]
         }
       }
     },
@@ -122,14 +193,20 @@
           "model": "nemotron-3.5-super",
           "alternatives": [
             "gpt-oss-120b",
-            "gpt-oss-20b"
+            "gpt-oss-20b",
+            "devstral-small-2",
+            "mistral-small-3.2",
+            "nemotron-3-nano-30b"
           ]
         },
         "agent": {
           "model": "nemotron-3.5-super",
           "alternatives": [
             "gpt-oss-120b",
-            "gpt-oss-20b"
+            "gpt-oss-20b",
+            "devstral-small-2",
+            "mistral-small-3.2",
+            "nemotron-3-nano-30b"
           ]
         }
       }

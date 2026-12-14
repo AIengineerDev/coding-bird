@@ -1,6 +1,6 @@
 # Coding Bird
 
-A local-first AI coding assistant for VS Code that runs only open-weight models from US labs, under licenses that are free for commercial use.
+A local-first AI coding assistant for VS Code with a recommended catalog of open-weight models from US and EU developers, under licenses that are free for commercial use.
 
 Status: **0.1.1, early-access pre-release** (marketplace page text: [apps/vscode/README.md](apps/vscode/README.md)). The extension connects to Ollama, a llama.cpp server or any OpenAI-compatible endpoint, and has a chat panel in the activity bar (multi-turn, streaming, collapsible thinking for reasoning models, tokens/s per reply). The chat model works on the open workspace by itself, like a coding agent: it lists, reads and searches files, looks at git status, the branch diff against its base, log and commits, edits and creates files, and runs commands such as the project's lint and tests. A selector in the panel sets what it may do: Read only, Ask first (the default: every edit and command waits for Apply or Run in the panel), Auto-edit, or Auto. Commands matching best-effort risk checks ask for approval; shell execution is not sandboxed. Edits go through VS Code, so in a file open in the editor Cmd+Z undoes them. It starts each conversation with the workspace's own instructions (CLAUDE.md, AGENTS.md, Copilot and Cursor rules, CONTRIBUTING, coding standards) and a list of its lint and format configs. Autocomplete and inline edit follow in phases 1 and 2.
 
