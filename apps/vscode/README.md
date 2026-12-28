@@ -1,8 +1,20 @@
-# Coding Bird — Early Access
+# Coding Bird
 
-**A free, local-first coding agent for VS Code.** Create and edit code, run tests, and inspect Git with open-weight models. The bundled recommendations come from US developers.
+**A free, local-first coding agent for VS Code.** Ask questions about a project, edit files, run tests, and review Git changes. The model catalog includes open-weight models from US and EU developers.
 
-Coding Bird runs models through Ollama, llama.cpp, or an OpenAI-compatible endpoint. Local inference needs your own hardware and a separately downloaded model. The extension has no subscription; hosted providers may charge for inference.
+Connect to Ollama, llama.cpp, or an OpenAI-compatible endpoint. Running locally requires your own hardware and a downloaded model. Coding Bird has no subscription fee. Hosted providers may charge for inference.
+
+## What’s new in 0.1.4
+
+Coding Bird now suggests smaller IBM Granite models on computers with limited memory. **Lite** targets 8 GB systems. **Standard** targets 16 GB and above. Both start with thinking off and release idle models sooner. The panel shows the active profile. Coding Bird never downloads models automatically.
+
+## Changes in 0.1.3
+
+* **Resume a conversation.** Choose **New** to see up to five recent chats, or **History** to search by the first message.
+* **Run tasks in Auto.** Auto now runs edits and shell commands without confirmation, including commands that delete files, access the network, or publish changes. Use **Ask first** for approval prompts.
+* **Set a time limit.** Each request defaults to 20 minutes, including time spent waiting for approvals. Change `codingbird.chat.maxMinutes` in VS Code Settings. Each model call has a five-minute limit.
+* **Catch stalled tasks.** Coding Bird stops after three matching command results without a file edit or two recognized interactive prompt failures. Check the last command output before resuming.
+* **Avoid misplaced files.** File tools reject writes to absolute paths outside the workspace instead of silently redirecting them into the project.
 
 ## What works today
 
@@ -12,22 +24,25 @@ Coding Bird runs models through Ollama, llama.cpp, or an OpenAI-compatible endpo
 - Planning-only requests: read tools are available; edits and shell commands are blocked for that turn. Use “Plan only” or the Read only permission mode when you do not want changes.
 - Stop, step limits, and follow-up conversations.
 
-Inline autocomplete, durable task plans, and managed cloud deployment are not shipped. This is an early-access coding assistant: inspect generated changes and run your project's checks.
+Review generated changes and run your project's checks. Inline autocomplete, persistent task plans, and managed cloud deployment are unavailable.
 
 ## Getting started
 
 1. Install and start [Ollama](https://ollama.com/download).
-2. Download a model that fits your hardware. These are conservative **32K-context** suggestions, not guarantees of free memory:
+2. Leave `codingbird.chat.model` blank to use automatic selection. Install the suggested model using the command for your hardware. The highest matching profile wins.
 
-| Hardware | Suggested model | Command |
-| --- | --- | --- |
-| Apple Silicon with 32–96 GB unified memory, or one NVIDIA GPU with at least 24 GB VRAM | OpenAI gpt-oss-20b | `ollama pull gpt-oss:20b` |
-| Apple Silicon with at least 128 GB unified memory, or one NVIDIA GPU with at least 96 GB VRAM | NVIDIA Nemotron 3.5 Super | `ollama pull nemotron-3.5-super:120b` |
-| Smaller machines, CPU-only systems, or unknown GPU capacity | Choose and validate a smaller model manually, or configure a team endpoint | No automatic model selection |
+| Profile | Hardware | Ollama command | Default context | Idle time |
+| --- | --- | --- | --- | --- |
+| Lite | 8 GB system RAM | `ollama pull granite3.3:2b` | 4K | 1 minute |
+| Standard | 16 GB system RAM | `ollama pull granite3.3:8b` | 8K | 5 minutes |
+| Pro | 32 GB Apple Silicon or 24 GB NVIDIA VRAM | `ollama pull gpt-oss:20b` | 32K | 30 minutes |
+| Ultra | 128 GB Apple Silicon or 96 GB NVIDIA VRAM | `ollama pull nemotron-3.5-super:120b` | 32K | 30 minutes |
 
-Nemotron's model package alone is roughly 80–90 GB. It is **not** an automatic default on a 64 GB Mac. Memory also needs to accommodate context, runtime overhead, VS Code, and other applications. GPU memory is measured per device, not summed across devices.
+These are minimum selection thresholds, not memory caps. GPU memory is measured per device. Actual usage depends on the model, context, runtime and other apps. The 8 GB target has not been benchmarked on an 8 GB machine. Try small requests first. If memory is tight, close other models and set `codingbird.chat.contextTokens` to 2048 for short chats. Large projects and multi-step tool calls may exceed a small context.
 
-3. Open the Coding Bird panel and run **Coding Bird: Check Model Connection**. Select an installed model in the panel. Automatic defaults apply only to the default local Ollama endpoint with context at or below 32K. For custom endpoints or larger contexts, set the model explicitly.
+Explicit settings take precedence. Reset model, context, Think and keep-alive in VS Code Settings to restore automatic defaults. Use manual selection below 8 GB without a qualifying GPU.
+
+3. Open the Coding Bird panel and run **Coding Bird: Check Model Connection**. To override the suggestion, select a different installed model in the panel. Automatic defaults apply only to the default local Ollama endpoint with context at or below 32K. For custom endpoints or larger contexts, set the model explicitly.
 4. Leave permissions on **Ask first**, then request a small change. Review edits and commands before approving them.
 
 Example explicit configuration:
@@ -52,17 +67,23 @@ The permission selector controls what Coding Bird may do without your approval. 
 | **Read only** | Blocked | Blocked | Ask questions, review code, or explore a project without changes. |
 | **Ask first** (default) | Requires approval | Requires approval | Review proposed edits and commands before they run. |
 | **Auto-edit** | Automatic | Requires approval | Let the assistant write code while you control command execution. |
-| **Auto** | Automatic | Automatic unless flagged as risky | Delegate implementation and tests in a trusted project. |
+| **Auto** | Automatic | Automatic, including deletion, network access and publishing | Delegate implementation and tests in a trusted project. |
 
 In **Ask first** and **Auto-edit**, choosing **allow for this chat** can skip subsequent prompts for that action category (edits or commands). Commands flagged by the risk checks still require approval, even after a category is allowed. Some narrowly recognized cleanup of files created by the agent in the current chat is exempt from the risk prompt.
 
-For example, a request to fix a bug and run tests will produce suggestions in **Read only**, request approval for both edits and commands in **Ask first**, apply edits but ask before running tests in **Auto-edit**, and normally do both automatically in **Auto**. Recognized planning-only requests block edits and shell commands for that turn regardless of the selected mode.
+For example, a request to fix a bug and run tests will produce suggestions in **Read only**, request approval for both edits and commands in **Ask first**, apply edits but ask before running tests in **Auto-edit**, and do both automatically in **Auto**. Recognized planning-only requests block edits and shell commands for that turn regardless of the selected mode.
 
 Start with **Ask first**. Choose **Auto-edit** when you are comfortable with immediate file edits but still want to review commands.
 
 **Auto is not a sandbox.** Risk checks use best-effort patterns and cannot detect every dangerous command. Shell commands run with your operating-system permissions and inherited environment, and can access files and networks beyond the workspace. Even a test script can execute arbitrary code. Coding Bird is disabled in untrusted workspaces.
 
 Direct file tools restrict paths to the workspace and exclude common secret filenames. These filters cannot identify every secret and do not restrict approved shell commands or their output. Do not rely on them as a guarantee that sensitive data will never enter model context.
+
+## Chat history
+
+Use **History** beside **New** to reopen a conversation in the same workspace. Starting a new chat keeps previous chats available. VS Code stores up to 50 conversations per workspace, including your prompts, replies, model names, and timestamps. Prompts and replies may contain code.
+
+Reopening a chat restores the conversation text. Attachments, tool logs, model thinking, and approval decisions are excluded.
 
 ## Privacy and hosted endpoints
 
@@ -78,7 +99,7 @@ Publisher sources: [gpt-oss](https://github.com/openai/gpt-oss), [Nemotron 3.5 S
 
 ## Settings
 
-Settings are under `codingbird.*`: `provider`, `endpoint`, `chat.model`, `chat.contextTokens`, `chat.permissions`, `chat.agent`, `chat.maxSteps`, `chat.think`, `chat.thinkLevel`, and `chat.keepAlive`. Reasoning controls depend on model/runtime support. For OpenAI-compatible providers, include `/v1` in the endpoint.
+Settings are under `codingbird.*`: `provider`, `endpoint`, `chat.model`, `chat.contextTokens`, `chat.permissions`, `chat.agent`, `chat.maxSteps`, `chat.maxMinutes`, `chat.think`, `chat.thinkLevel`, and `chat.keepAlive`. Reasoning controls depend on model/runtime support. For OpenAI-compatible providers, include `/v1` in the endpoint.
 
 ## Validation and limitations
 

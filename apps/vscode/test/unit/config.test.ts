@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { agentThinking, apiKeySecretName, defaultChatModel, readSettings } from "../../src/config.js";
+import { superCoding, agentThinking, apiKeySecretName, defaultChatModel, readSettings } from "../../src/config.js";
 
 const reader = (values: Record<string, unknown>) => ({ get: <T>(k: string) => values[k] as T | undefined });
+
+it("limits Super tuning to the matching Ollama model", () => {
+  expect(superCoding({ provider: "ollama", chatModel: "nemotron-3.5-super:120b" })).toBe(true);
+  expect(superCoding({ provider: "ollama", chatModel: "mistral-5-nano:latest" })).toBe(false);
+  expect(superCoding({ provider: "openai", chatModel: "nemotron-3.5-super" })).toBe(false);
+});
 
 describe("readSettings", () => {
   it("uses defaults", () => {
@@ -17,6 +23,7 @@ describe("readSettings", () => {
       chatKeepAlive: "30m",
       chatAgent: true,
       chatMaxSteps: 80,
+      chatMaxMinutes: 20,
       chatPermissions: "ask",
       chatBrowserPath: "",
       autocompleteModel: "",
@@ -75,5 +82,23 @@ describe("automatic model scope", () => {
     for (const values of [{ endpoint: "https://team.example:11434" }, { provider: "openai" }, { "chat.contextTokens": 65536 }]) {
       expect(defaultChatModel(reader(values), "nemotron-3.5-super:120b")).toBeUndefined();
     }
+  });
+});
+
+describe("memory profiles", () => {
+  const config = (values: Record<string, unknown>) => ({
+    ...reader({ "chat.contextTokens": 32768, "chat.think": true, "chat.keepAlive": "30m", ...values }),
+    inspect: (key: string) => ({ globalValue: values[key] }),
+  });
+  it.each([["granite3.3:2b", 4096, "1m"], ["granite3.3:8b", 8192, "5m"]] as const)(
+    "overrides only editor defaults for %s", (chatModel, chatContextTokens, chatKeepAlive) => {
+      expect(readSettings(config({}), { chatModel })).toMatchObject({ chatModel, chatContextTokens, chatKeepAlive, chatThink: false });
+    });
+  it("respects explicit values even when identical to editor defaults", () => {
+    const cfg = config({ "chat.contextTokens": 32768, "chat.think": true, "chat.keepAlive": "30m" });
+    expect(readSettings(cfg, { chatModel: "granite3.3:2b" })).toMatchObject({ chatContextTokens: 32768, chatThink: true, chatKeepAlive: "30m" });
+  });
+  it("leaves unrelated manual models alone", () => {
+    expect(readSettings(config({ "chat.model": "custom" }), { chatModel: "granite3.3:2b" })).toMatchObject({ chatModel: "custom", chatContextTokens: 32768, chatThink: true });
   });
 });

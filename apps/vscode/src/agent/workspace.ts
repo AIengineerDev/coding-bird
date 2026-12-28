@@ -379,7 +379,7 @@ export class WorkspaceTools {
   }
 
   private async readFile(path: string, start?: number, end?: number): Promise<ToolOutput> {
-    const abs = await this.resolve(path);
+    const abs = await this.resolve(path.startsWith("/src/") && !this.inside(resolve(path)) ? path.slice(1) : path);
     const rel = this.rel(abs);
     if (isSensitive(rel)) return fail(`${rel} may hold secrets, so it is not readable through this tool.`);
     const info = await stat(abs).catch(() => undefined);
@@ -606,8 +606,10 @@ export class WorkspaceTools {
       child.stdout.on("data", add);
       child.stderr.on("data", add);
       let killedBy: string | undefined;
+      let finished = false;
       const kill = (why: string) => {
-        killedBy ??= why;
+        if (finished || killedBy) return;
+        killedBy = why;
         try {
           if (child.pid) process.kill(-child.pid, "SIGTERM");
         } catch {
@@ -619,23 +621,32 @@ export class WorkspaceTools {
           } catch {
             // Already gone.
           }
+          // A detached descendant can retain pipes after its parent exits.
+          if (!finished) {
+            child.stdout.destroy();
+            child.stderr.destroy();
+            finish(null, null);
+          }
         }, 3_000).unref();
       };
       const timer = setTimeout(() => kill(`timed out after ${timeout / 1000} s`), timeout);
       const onAbort = () => kill("stopped by the user");
       signal?.addEventListener("abort", onAbort, { once: true });
       const finish = (code: number | null, sig: string | null, error?: Error) => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         this.fileCache = undefined;
         const secs = ((Date.now() - started) / 1000).toFixed(1);
-        const status = error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
+        const interactive = /^(?:CommandError:\s*)?Input is required, but .{1,120} is in non-interactive mode/im.test(stripAnsi(out));
+        const status = interactive ? "blocked by interactive prompt" : error ? `failed to start: ${error.message}` : killedBy ? killedBy : sig ? `killed by ${sig}` : `exit code ${code}`;
         let body = headTail(dropNoise(stripAnsi(out)).trimEnd(), Math.min(this.maxChars, MAX_COMMAND_CHARS));
         if (code !== 0 && process.platform === "darwin" && /illegal option|invalid option|unrecognized option|unknown option/i.test(out)) {
           body += "\n[This is macOS: sed, grep, cat, find, date and xargs are the BSD versions, so GNU-only flags fail. Use portable flags, or the read_file and search tools.]";
         }
         done({
-          ok: !error && !killedBy && code === 0,
+          ok: !interactive && !error && !killedBy && code === 0,
           text: `$ ${command}\n${status} (${secs} s)\n${body || "(no output)"}`,
           summary: `${status}, ${secs} s`,
         });
@@ -842,10 +853,8 @@ export class WorkspaceTools {
 
   /** Resolves a path the model gave to an absolute path inside the workspace, or throws. */
   async resolve(p: string): Promise<string> {
-    let input = p.trim().replace(/^["'`]|["'`]$/g, "");
+    const input = p.trim().replace(/^["'`]|["'`]$/g, "");
     if (input === "" || input === "." || input === "./") return this.root;
-    // Models often write "/src/app" meaning the workspace's src/app.
-    if (isAbsolute(input) && !this.inside(resolve(input))) input = input.replace(/^\/+/, "");
     const abs = resolve(this.root, input);
     if (!this.inside(abs)) throw new Error(`${p} is outside the workspace. Paths are relative to the workspace root.`);
     // A symlink inside the workspace may point outside it.

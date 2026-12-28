@@ -66,6 +66,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "minSystemGb": { "type": "number", "minimum": 1 },
             "minMemoryGb": { "type": "number" },
             "orMinVramGb": { "type": "number" }
           }

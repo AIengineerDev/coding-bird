@@ -1,16 +1,23 @@
 import { hasModel, ProviderError, type ChatMessage, type ChatUsage } from "@nct/providers";
 import * as vscode from "vscode";
+import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { ANSWER_BY, runAgent, summarizeStopped, systemPrompt, topLevel, type ToolRunner } from "./agent/agent.js";
 import { approvalKind, editPreview, isRiskyInChat, needsApproval, type ApprovalKind, type Permissions } from "./agent/approval.js";
 import { loadStandards } from "./agent/standards.js";
 import { classifyIntent, intentAllowsTool, intentNote, type Intent } from "./agent/intent.js";
 import { editList, pickAgentRoot, WorkspaceTools, type FileAccess, type ToolOutput } from "./agent/workspace.js";
-import { agentThinking, MODEL_SETUP_MESSAGE, SECTION } from "./config.js";
+import { superCoding, agentThinking, MODEL_SETUP_MESSAGE, SECTION } from "./config.js";
 import { log } from "./logger.js";
 import { describe, type Session } from "./session.js";
 
 export const CHAT_VIEW_ID = "codingbird.chat";
+
+interface SavedChat {
+  id: string;
+  updated: number;
+  turns: { question: string; answer: string; model: string }[];
+}
 
 const PLAIN_SYSTEM_PROMPT =
   "You are a coding assistant inside VS Code. Answer clearly and concisely. Use fenced code blocks with a language tag for code.";
@@ -33,6 +40,7 @@ type FromWebview =
   | { type: "send"; text: string; includeSelection: boolean }
   | { type: "stop" }
   | { type: "clear" }
+  | { type: "history"; id?: string }
   | { type: "setModel"; model: string }
   | { type: "setThink"; think: boolean }
   | { type: "setPermissions"; permissions: Permissions }
@@ -55,6 +63,8 @@ export interface TurnStats {
  */
 export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
+  private saved: SavedChat[] = [];
+  private active?: SavedChat;
   private history: ChatMessage[] = [];
   private conversation: Conversation | undefined;
   /** Kinds of change the user allowed for the rest of this conversation. */
@@ -64,13 +74,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private abort: AbortController | undefined;
   /** Set while a stopped run writes its short summary; a second Stop ends that too. */
   private summaryAbort: AbortController | undefined;
+  private modelsLoaded = false;
   private models: string[] = [];
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly session: Session,
+    private readonly storage?: vscode.Memento,
   ) {
+    this.saved = storage?.get<SavedChat[]>("savedChats.v1", []) ?? [];
     this.disposables.push(session.onDidChange(() => void this.postState()));
   }
 
@@ -86,13 +99,56 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     });
   }
 
+  private save(chat: SavedChat): void {
+    chat.updated = Date.now();
+    this.active = chat;
+    this.saved = [chat, ...this.saved.filter(item => item.id !== chat.id)].slice(0, 50);
+    void this.storage?.update("savedChats.v1", this.saved).then(undefined, () => {
+      void vscode.window.showWarningMessage("Coding Bird could not save chat history.");
+    });
+  }
+
+  private showRecent(): void {
+    if (this.active) return;
+    const chats = this.saved.slice(0, 5).map(chat => ({
+      id: chat.id, title: chat.turns[0]!.question.slice(0, 100), updated: chat.updated,
+    }));
+    void this.view?.webview.postMessage({ type: "recent", chats });
+  }
+
+  async chooseChat(id?: string): Promise<void> {
+    if (this.abort) return void vscode.window.showInformationMessage("Stop the current response before switching chats.");
+    if (!this.saved.length) return void vscode.window.showInformationMessage("No saved chats in this workspace yet.");
+    const pick = id ? this.saved.map(chat => ({ chat })).find(item => item.chat.id === id) : await vscode.window.showQuickPick(this.saved.map(chat => ({
+      label: chat.turns[0]!.question.replace(/\s+/g, " ").slice(0, 100),
+      description: new Date(chat.updated).toLocaleString(),
+      detail: chat.turns.length + " messages from you · " + chat.turns[0]!.model,
+      chat,
+    })), { title: "Coding Bird · Chat history", placeHolder: "Search by first message" });
+    if (!pick || this.abort || !this.saved.includes(pick.chat)) return;
+    this.allowed.clear();
+    this.conversation = undefined;
+    this.history = [];
+    this.active = pick.chat;
+    for (const turn of pick.chat.turns) {
+      this.history.push({ role: "user", content: turn.question }, { role: "assistant", content: turn.answer });
+    }
+    this.restore();
+  }
+
+  private restore(): void {
+    if (this.active) void this.view?.webview.postMessage({ type: "restore", turns: this.active.turns });
+  }
+
   /** Starts a new conversation. */
   clear(): void {
-    this.abort?.abort();
+    if (this.abort) return void vscode.window.showInformationMessage("Stop the current response before starting a new chat.");
+    this.active = undefined;
     this.history = [];
     this.conversation = undefined;
     this.allowed = new Set();
     void this.view?.webview.postMessage({ type: "cleared" });
+    this.showRecent();
   }
 
   /** Opens the panel and puts text in the input box, e.g. a question about the selection. */
@@ -103,7 +159,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
   private async onMessage(m: FromWebview): Promise<void> {
     switch (m.type) {
+      case "history":
+        return this.chooseChat(m.id);
       case "ready":
+        this.showRecent();
+        this.restore();
         await this.postState();
         await this.refreshModels();
         return;
@@ -151,6 +211,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     }
     const ac = new AbortController();
     this.abort = ac;
+    let expired = false;
+    const deadline = setTimeout(() => {
+      expired = true;
+      ac.abort();
+    }, s.chatMaxMinutes * 60_000);
     // VS Code's own thin progress bar along the top of the view, alongside the spinner in the panel.
     let endProgress!: () => void;
     const finished = new Promise<void>((done) => (endProgress = done));
@@ -161,6 +226,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const mark = () => (firstTokenMs ??= performance.now() - started);
     const historyLength = this.history.length;
     let reply = "";
+    let savedTurn: SavedChat["turns"][number] | undefined;
     let messages: ChatMessage[] | undefined;
     let tools: WorkspaceTools | undefined;
     let request: Parameters<typeof runAgent>[0]["request"] | undefined;
@@ -193,11 +259,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         context: selection ? `${selection.file}, ${selection.lines}` : undefined,
       });
       this.history.push({ role: "user", content });
+      savedTurn = { question: text, answer: "(interrupted)", model: s.chatModel };
+      const chat = this.active ?? { id: randomUUID(), updated: 0, turns: [] };
+      this.save({ ...chat, turns: [...chat.turns, savedTurn] });
       post({ type: "start", model: s.chatModel, workspace: this.conversation.label });
 
-      messages = [{ role: "system", content: this.conversation.system }, ...this.history];
+      const tuned = superCoding(s) && intent === "change";
+      const guidance = tuned
+        ? "\nDerive behavior from the specification. Check units, rounding, zero and boundary inputs. Avoid invented constants. Copy the smallest unique source fragment verbatim for edits, preserving whitespace."
+        : "";
+      messages = [{ role: "system", content: this.conversation.system + guidance }, ...this.history];
       const thinking = agentThinking(s);
-      request = { model: s.chatModel, contextTokens: s.chatContextTokens, think: thinking.think, keepAlive: s.chatKeepAlive };
+      request = { ...(tuned ? { temperature: 0 } : {}), model: s.chatModel, contextTokens: s.chatContextTokens, think: thinking.think, keepAlive: s.chatKeepAlive };
       log.info(`Agent message read as ${intent}.`);
       const result = await runAgent({
         provider: await this.session.getProvider(),
@@ -259,8 +332,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         });
       }
     } catch (err) {
-      const aborted = (err instanceof ProviderError && err.code === "aborted") || ac.signal.aborted;
+      if (expired) err = new Error("Stopped at the " + s.chatMaxMinutes + " minute limit. Work may be incomplete. Adjust codingbird.chat.maxMinutes or resume with a smaller task.");
+      const aborted = !expired && ((err instanceof ProviderError && err.code === "aborted") || ac.signal.aborted);
       const summary = aborted && messages && request && tools ? await this.summarizeAfterStop(messages, request, tools, post) : undefined;
+      if (summary) reply += "\n\n" + summary;
+
       if (summary !== undefined && messages) {
         // Keep what the run found (tool results and the summary), so a follow-up builds on it instead of starting over.
         this.history = messages.slice(1);
@@ -269,6 +345,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         this.history = this.history.slice(0, historyLength + 1);
         this.history.push({ role: "assistant", content: reply || "(stopped)" });
       } else this.history = this.history.slice(0, historyLength);
+      if (!reply) reply = aborted ? "(stopped)" : "(response failed)";
       if (!aborted) log.error(`Chat failed: ${describe(err)}`);
       post(
         aborted
@@ -276,6 +353,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
           : { type: "error", message: describe(err) },
       );
     } finally {
+      clearTimeout(deadline);
+      if (expired) reply += "\n(stopped at time limit)";
+      if (savedTurn && this.active) {
+        savedTurn.answer = reply || "(empty reply)";
+        this.save(this.active);
+      }
       endProgress();
       this.abort = undefined;
       for (const resolve of this.pending.values()) resolve("deny");
@@ -469,7 +552,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     try {
       const provider = await this.session.getProvider();
       this.models = await provider.listModels({ timeoutMs: 5_000 });
+      this.modelsLoaded = true;
     } catch (err) {
+      this.modelsLoaded = false;
       this.models = [];
       log.warn(`Could not list models: ${describe(err)}`);
     }
@@ -479,11 +564,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private async postState(): Promise<void> {
     if (!this.view) return;
     const s = this.session.settings;
-    const available = !!s.chatModel && (this.models.length === 0 || hasModel(this.models, s.chatModel));
+    const available = !!s.chatModel && (!this.modelsLoaded || hasModel(this.models, s.chatModel));
     await this.view.webview.postMessage({
       type: "state",
       model: s.chatModel,
       fromProfile: s.chatModelFromProfile,
+      profileLabel: s.profileLabel,
       models: this.models,
       available,
       think: s.chatThink,
@@ -524,8 +610,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     <option value="readOnly">Read only</option>
     <option value="ask">Ask first</option>
     <option value="autoEdit">Auto-edit</option>
-    <option value="auto">Auto</option>
+    <option value="auto" title="All edits and commands run without approval, including deletion and publishing">Auto</option>
   </select>
+  <button id="history" class="icon" title="Open saved chats in this workspace">History</button>
   <button id="new" class="icon" title="New chat">New</button>
 </header>
 <div id="meta"></div>

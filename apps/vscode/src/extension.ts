@@ -34,7 +34,9 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
 
   // The profile's model is the default only for Ollama, whose model names the manifest knows.
   const session = new Session(context.secrets, () => {
-    return { chatModel: defaultChatModel(vscode.workspace.getConfiguration(SECTION), profileChat?.sources.ollama) };
+    const cfg = vscode.workspace.getConfiguration(SECTION);
+    const suggested = defaultChatModel(cfg, profileChat?.sources.ollama);
+    return { chatModel: suggested, profileLabel: profile?.label };
   });
   context.subscriptions.push(session);
 
@@ -50,7 +52,7 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
   renderStatus();
   context.subscriptions.push(status, session.onDidChange(() => renderStatus()));
 
-  const chatView = new ChatViewProvider(context.extensionUri, session);
+  const chatView = new ChatViewProvider(context.extensionUri, session, context.workspaceState);
   context.subscriptions.push(
     chatView,
     vscode.window.registerWebviewViewProvider(CHAT_VIEW_ID, chatView, { webviewOptions: { retainContextWhenHidden: true } }),
@@ -73,6 +75,10 @@ export function activate(context: vscode.ExtensionContext): CodingBirdApi {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("codingbird.ask", () => vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`)),
+    vscode.commands.registerCommand("codingbird.history", async () => {
+      await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
+      await chatView.chooseChat();
+    }),
     vscode.commands.registerCommand("codingbird.newChat", async () => {
       await vscode.commands.executeCommand(`${CHAT_VIEW_ID}.focus`);
       chatView.clear();

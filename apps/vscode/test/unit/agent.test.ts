@@ -535,11 +535,16 @@ describe("approval", () => {
     expect(needsApproval("run_command", { command: "npm test" }, "ask", new Set(["command"]))).toBe(false);
   });
 
-  it("auto modes skip the prompt, but risky commands always ask", () => {
+  it("Auto skips all approvals while Ask and Auto-edit retain risk checks", () => {
     expect(needsApproval("write_file", {}, "autoEdit", none)).toBe(false);
     expect(needsApproval("run_command", { command: "npm test" }, "autoEdit", none)).toBe(true);
     expect(needsApproval("run_command", { command: "npm test" }, "auto", none)).toBe(false);
-    expect(needsApproval("run_command", { command: "git push origin main" }, "auto", new Set(["command"]))).toBe(true);
+    for (const command of ["curl http://localhost:8081", "kill 1234", "git push origin main", "rm -rf dist"]) {
+      expect(needsApproval("run_command", { command }, "auto", none)).toBe(false);
+      for (const mode of ["ask", "autoEdit"] as const) {
+        expect(needsApproval("run_command", { command }, mode, new Set(["command"]))).toBe(true);
+      }
+    }
   });
 
   it("recognises risky commands", () => {
@@ -564,8 +569,8 @@ describe("approval", () => {
     expect(isRiskyInChat("rm -f tmp/block.ts && git push", created)).toBe(true);
     expect(isRiskyInChat("rm -f tmp/block.ts; rm -f src/a.ts", created)).toBe(true);
     expect(isRiskyInChat("rm -f tmp/block.ts")).toBe(true);
-    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none, created)).toBe(false);
-    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "auto", none)).toBe(true);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "autoEdit", new Set(["command"]), created)).toBe(false);
+    expect(needsApproval("run_command", { command: "rm -f tmp/block.ts" }, "autoEdit", new Set(["command"]))).toBe(true);
   });
 
   it("tracks the files write_file creates, not the ones it replaces", async () => {
@@ -633,5 +638,30 @@ describe("picking the repository when the open folder is a parent folder", () =>
   it("keeps the open folder when it is a repository or holds none", async () => {
     expect((await pickAgentRoot(join(parent, "app"))).root).toBe(join(parent, "app"));
     expect((await pickAgentRoot(join(parent, "notes"))).root).toBe(join(parent, "notes"));
+  });
+});
+
+describe("agent progress safeguards", () => {
+  it("does not turn a temporary file into an accidental project file", async () => {
+    const result = await tools().run("write_file", { path: "/tmp/bird-test.exp", content: "hello" });
+    expect(result.ok).toBe(false);
+    expect(existsSync(join(root, "tmp/bird-test.exp"))).toBe(false);
+  });
+
+  it.each([
+    ["echo unchanged", 3, "matching command results"],
+    ["echo 'CommandError: Input is required, but npx expo is in non-interactive mode'", 2, "interactive prompts"],
+  ] as const)("bounds retries for %s", async (command, count, reason) => {
+    const provider = {
+      async *chat(req: ChatRequest) {
+        if (req.tools) req.onToolCalls?.([{ name: "run_command", id: "r" + req.messages.length, arguments: { command }, rawArguments: JSON.stringify({ command }) }]);
+        else yield "Unexpected";
+      },
+    } as unknown as Provider;
+    const messages: ChatMessage[] = [{ role: "user", content: "try" }];
+    const result = await runAgent({ provider, request: { model: "m" }, messages, tools: new WorkspaceTools({ root, write: true }), maxSteps: 8 });
+    expect(result.toolCalls).toBe(count);
+    expect(result.text).toContain(reason);
+    expect(messages.at(-1)?.content).toBe(result.text);
   });
 });

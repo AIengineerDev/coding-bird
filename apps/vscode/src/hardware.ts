@@ -16,7 +16,7 @@ export function detectHardware(): Hardware {
       vramGb = parseVramGb(execFileSync("nvidia-smi", ["--query-gpu=memory.total", "--format=csv,noheader,nounits"], {
         encoding: "utf8", timeout: 1000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
       }));
-    } catch { /* Missing/unsupported GPU: require manual model selection. */ }
+    } catch { /* Missing/unsupported GPU: fall back to system memory. */ }
   }
   return {
     memoryGb: Math.round(os.totalmem() / 1024 ** 3),

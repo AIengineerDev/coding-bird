@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.7
+
+- Improved local Nemotron 3.5 Super code edits with deterministic sampling, boundary checks and exact source matching guidance. Existing thinking preferences remain in effect.
+- Includes the Lite and Standard profiles from 0.1.4.
+
+## 0.1.4
+
+- Added Lite and Standard profiles for local Ollama, targeting computers with 8 GB and 16 GB of RAM.
+- The chat panel now identifies the active profile and shows the pull command when Ollama reports an empty model list.
+- Existing model, context, thinking, and keep-alive settings take precedence.
+
+## 0.1.3
+
+- Open History beside New to resume saved workspace chats. New also shows recent conversations.
+- Configure the 20-minute request limit with `codingbird.chat.maxMinutes`. Individual model calls are limited to five minutes.
+- Stop repeated commands and long model calls, report interactive failures and reject misplaced writes.
+- Auto runs all edits and commands without approval, including deletion and publishing. Ask first and Auto-edit retain command risk checks.
+
+## 0.1.2 (2026-12-14, pre-release)
+
+- Updated the extension and Marketplace icon to the cyan flying bird with coding brackets on a navy background.
+
 ## 0.1.1 (2026-12-12, pre-release)
 
 - Conservative model defaults: gpt-oss-20b for supported 32 GB+ Apple Silicon / 24 GB+ single NVIDIA GPU configurations; Nemotron requires 128 GB unified memory or 96 GB on one GPU. Unknown hardware, custom endpoints, and contexts above 32K require explicit model selection.

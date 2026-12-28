@@ -49,7 +49,7 @@ suite(live ? "Phase 0 gate (live model)" : "Extension (mock backend)", () => {
 
   test("registers its commands", async () => {
     const all = await vscode.commands.getCommands(true);
-    for (const c of ["codingbird.ask", "codingbird.newChat", "codingbird.checkConnection", "codingbird.testAutocomplete", "codingbird.setApiKey"]) {
+    for (const c of ["codingbird.ask", "codingbird.newChat", "codingbird.history", "codingbird.checkConnection", "codingbird.testAutocomplete", "codingbird.setApiKey"]) {
       assert.ok(all.includes(c), `${c} is registered`);
     }
   });

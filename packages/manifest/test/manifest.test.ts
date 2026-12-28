@@ -23,7 +23,7 @@ describe("bundled manifest", () => {
   });
 
   it("has only usable local hardware profiles", () => {
-    expect(BUNDLED_MANIFEST.profiles.map((p) => p.id)).toEqual(["gpu-24gb", "workstation"]);
+    expect(BUNDLED_MANIFEST.profiles.map((p) => p.id)).toEqual(["lite", "standard", "gpu-24gb", "workstation"]);
   });
 
   it("uses only verified US or EU models with allowed licenses", () => {
@@ -68,14 +68,19 @@ describe("policy checks", () => {
 
 describe("pickProfile", () => {
   it.each([
-    [{ memoryGb: 16 }, undefined],
+    [{ memoryGb: 7 }, undefined],
+    [{ memoryGb: 8 }, "lite"],
+    [{ memoryGb: 8, appleSilicon: true }, "lite"],
+    [{ memoryGb: 15 }, "lite"],
+    [{ memoryGb: 16 }, "standard"],
+    [{ memoryGb: 32 }, "standard"],
     [{ memoryGb: 16, vramGb: 24 }, "gpu-24gb"],
     [{ memoryGb: 36, appleSilicon: true }, "gpu-24gb"],
     [{ memoryGb: 128, appleSilicon: true }, "workstation"],
     [{ memoryGb: 4 }, undefined],
     [{ memoryGb: 64, appleSilicon: true }, "gpu-24gb"],
     [{ memoryGb: 96, appleSilicon: true }, "gpu-24gb"],
-    [{ memoryGb: 128 }, undefined],
+    [{ memoryGb: 128 }, "standard"],
     [{ memoryGb: 128, vramGb: 24 }, "gpu-24gb"],
     [{ memoryGb: 128, vramGb: 48 }, "gpu-24gb"],
     [{ memoryGb: 32, vramGb: 96 }, "workstation"],

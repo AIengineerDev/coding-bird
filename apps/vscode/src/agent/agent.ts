@@ -115,10 +115,19 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
   let step = 0;
   let finalText = "";
   let hitStepLimit = false;
+  const commandResults = new Map<string, number>();
+  let blocked = "";
   const wrapUp = wrapUpStep(opts.maxSteps);
   const answerBy = opts.answerBy !== undefined && opts.answerBy < opts.maxSteps ? opts.answerBy : undefined;
 
   for (;;) {
+    if (blocked) {
+      finalText = "\n\n" + blocked;
+      events.onText?.(finalText);
+      messages.push({ role: "assistant", content: finalText });
+      break;
+    }
+    if (signal?.aborted) throw new ProviderError("aborted", "Request cancelled.");
     step++;
     const forced = answerBy !== undefined && step > Math.min(opts.maxSteps, answerBy + ANSWER_GRACE);
     const lastStep = step > opts.maxSteps || forced;
@@ -158,11 +167,12 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
     let thinking = "";
     let calls: ToolCall[] = [];
     let stepUsage: ChatUsage | undefined;
+    const deadline = AbortSignal.timeout(300_000);
     const req: ChatRequest = {
       ...opts.request,
       think,
       messages,
-      signal,
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       tools: tools && !lastStep ? tools.specs : undefined,
       onThinking: (d) => {
         thinking += d;
@@ -177,6 +187,9 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
         events.onText?.(d);
       }
     } catch (err) {
+      if (deadline.aborted && !signal?.aborted) {
+        throw new ProviderError("timeout", "The model spent five minutes on one step. Try turning off Think or splitting the task.");
+      }
       if (err instanceof ProviderError && err.code === "tools_unsupported" && tools) {
         // Carry on without tools rather than failing the message.
         events.onToolsUnsupported?.(err.message);
@@ -233,7 +246,7 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
       if (signal?.aborted) throw new ProviderError("aborted", "Request cancelled.");
       toolCalls++;
       events.onToolCall?.(call);
-      const out: ToolOutput = call.arguments
+      const out: ToolOutput = blocked ? { ok: false, summary: "skipped", text: blocked } : call.arguments
         ? await tools.run(call.name, call.arguments, signal, call.id)
         : {
             ok: false,
@@ -241,6 +254,19 @@ export async function runAgent(opts: AgentOptions): Promise<AgentResult> {
             summary: "invalid arguments",
           };
       events.onToolResult?.(call, out);
+      if (!blocked && call.name === "run_command") {
+        const prompt = out.summary.startsWith("blocked by interactive prompt");
+        const key = prompt ? "interactive" : String(call.arguments?.command).trim() + "\n" +
+          out.text.replace(/\(\d+(?:\.\d+)? s\)/g, "").slice(-2048);
+        const count = (commandResults.get(key) ?? 0) + 1;
+        commandResults.set(key, count);
+        if (prompt && count >= 2) blocked = "Stopped after two interactive prompts. Run the command in a terminal to answer the prompt, then resume here. The task is incomplete.";
+        else if (count >= 3) blocked = "Stopped after three matching command results. Check the last command output before continuing. The task is incomplete.";
+      } else if (out.ok && (call.name === "write_file" || call.name === "edit_file")) {
+        const prompts = commandResults.get("interactive");
+        commandResults.clear();
+        if (prompts) commandResults.set("interactive", prompts);
+      }
       if (!out.ok) lastFailed = true;
       let content = out.text;
       if (content.length > 400 && sameResultInContext(messages, call.name, content)) {
@@ -463,7 +489,9 @@ How to work:
 - Tests that need a browser environment (localStorage, document, window) must set it in the test config or the test file (e.g. \`environment: "jsdom"\` in vitest.config, or a \`// @vitest-environment jsdom\` comment), so the project's own test script passes; a flag on your command line alone is not enough.
 - Write tests that pass every time: don't assert that a timestamp or random value changed between two immediate calls, and don't depend on timing or test order.${c.maxSteps ? `\n- You have ${c.maxSteps} tool steps per message. Every step costs a full model turn, so batch: call several tools in one step whenever they don't depend on each other (read all the files you need, run several searches, make edits to different places), and keep steps in hand to run the checks and fix failures before you answer.` : ""}
 - Think briefly between tool calls: decide the next step and take it. Save longer reasoning for when something fails or the design is unclear.
-- The user approves edits and commands in the panel. If they decline one, don't retry it; adjust or ask.
+- Shell commands have no interactive terminal. Use documented unattended options and bounded readiness checks. Avoid prompt automation and foreground servers. Report a blocked launch honestly. Use workspace-relative paths for file tools.
+- For mobile apps, check required assets and dependencies, navigation, saved state, day boundaries, units and permission failures. Test the requested behavior and distinguish simulator results from device-only features. Never claim an app launched based solely on a shell exit code.
+- Approval depends on the selected permission mode. If they decline one, don't retry it; adjust or ask.
 - Don't commit, push, deploy, install global packages or delete files unless the user asked. Don't run long-running servers or watchers; run one-shot commands.
 - When the user only asks a question or a review, answer it without changing files. For a review of the branch or of changes: call git_status and git_diff first, then read surrounding code where the diff is not enough, and check the changes against the project instructions. Report concrete problems with file:line, most important first.
 - Refer to code as path:line so the user can jump to it. When you finish a change, say in a few lines what you changed and how you checked it.

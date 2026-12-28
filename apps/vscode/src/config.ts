@@ -10,6 +10,7 @@ export interface Settings {
   chatModel: string;
   /** True when chatModel came from the hardware profile rather than the user's setting. */
   chatModelFromProfile: boolean;
+  profileLabel?: string;
   /** Context window for chat requests (Ollama num_ctx). */
   chatContextTokens: number;
   /** Ask thinking models to reason before answering (Ollama `think`). */
@@ -24,6 +25,7 @@ export interface Settings {
   chatAgent: boolean;
   /** Most model calls with tools for one message before the model must answer. */
   chatMaxSteps: number;
+  chatMaxMinutes: number;
   /** Whether the agent may edit files and run commands, and which of those wait for the user's OK. */
   chatPermissions: Permissions;
   /** Browser check_page drives; empty: one found on the machine. */
@@ -35,6 +37,7 @@ export interface Settings {
 /** Minimal view of vscode.WorkspaceConfiguration so this file stays testable without VS Code. */
 export interface ConfigReader {
   get<T>(key: string): T | undefined;
+  inspect?(key: string): { globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown } | undefined;
 }
 
 const KINDS: ProviderKind[] = ["ollama", "llamacpp", "openai"];
@@ -59,6 +62,11 @@ export const MODEL_SETUP_MESSAGE = "Choose an installed model in the chat select
 export interface SettingDefaults {
   /** The hardware profile's chat model, as the backend names it, used when chat.model is empty. */
   chatModel?: string;
+  profileLabel?: string;
+}
+
+export function superCoding(s: Pick<Settings, "provider" | "chatModel">) {
+  return s.provider === "ollama" && s.chatModel.split(":")[0] === "nemotron-3.5-super";
 }
 
 export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}): Settings {
@@ -66,25 +74,37 @@ export function readSettings(cfg: ConfigReader, defaults: SettingDefaults = {}):
   const provider = (KINDS as string[]).includes(rawKind) ? (rawKind as ProviderKind) : "ollama";
   const endpoint = (cfg.get<string>("endpoint") ?? "").trim() || DEFAULT_BASE_URLS[provider];
   const seconds = cfg.get<number>("requestTimeoutSeconds");
-  const ctx = cfg.get<number>("chat.contextTokens");
+  // VS Code returns package.json defaults even when the user has never set a key.
   const userModel = (cfg.get<string>("chat.model") ?? "").trim();
-  const think = cfg.get<boolean>("chat.think");
+  const profile = userModel && userModel !== defaults.chatModel ? undefined : defaults.chatModel;
+  const small = profile === "granite3.3:2b" || profile === "granite3.3:8b";
+  const lite = profile === "granite3.3:2b";
+  function setting<T>(key: string, fallback: T): T | undefined {
+    const source = cfg.inspect?.(key);
+    const explicit = source ? [source.globalValue, source.workspaceValue, source.workspaceFolderValue].some(v => v !== undefined) : cfg.get(key) !== undefined;
+    return small && !explicit ? fallback : cfg.get<T>(key);
+  }
+  const ctx = setting<number>("chat.contextTokens", lite ? 4096 : 8192);
+  const think = setting<boolean>("chat.think", false);
   const thinkEvery = cfg.get<boolean>("chat.thinkEveryStep");
   const thinkLevel = cfg.get<string>("chat.thinkLevel");
   const agent = cfg.get<boolean>("chat.agent");
+  const minutes = cfg.get<number>("chat.maxMinutes");
   const steps = cfg.get<number>("chat.maxSteps");
   const perms = cfg.get<string>("chat.permissions");
   return {
     provider,
     endpoint: endpoint.replace(/\/+$/, ""),
     chatModel: userModel || defaults.chatModel || FALLBACK_CHAT_MODEL,
+    ...(profile && defaults.profileLabel ? { profileLabel: defaults.profileLabel } : {}),
     chatModelFromProfile: !userModel && !!defaults.chatModel,
     chatContextTokens: typeof ctx === "number" && Number.isFinite(ctx) && ctx >= 2048 ? Math.round(ctx) : 32768,
     chatThink: typeof think === "boolean" ? think : true,
     chatThinkEveryStep: typeof thinkEvery === "boolean" ? thinkEvery : true,
     chatThinkLevel: (THINK_LEVELS as readonly string[]).includes(thinkLevel ?? "") ? (thinkLevel as ThinkLevel) : "medium",
-    chatKeepAlive: (cfg.get<string>("chat.keepAlive") ?? "").trim() || "30m",
+    chatKeepAlive: (setting<string>("chat.keepAlive", lite ? "1m" : "5m") ?? "").trim() || "30m",
     chatAgent: typeof agent === "boolean" ? agent : true,
+    chatMaxMinutes: typeof minutes === "number" && Number.isInteger(minutes) && minutes >= 1 ? Math.min(minutes, 180) : 20,
     chatMaxSteps: typeof steps === "number" && Number.isFinite(steps) && steps >= 1 ? Math.min(Math.round(steps), 200) : 80,
     chatPermissions: (PERMISSIONS as string[]).includes(perms ?? "") ? (perms as Permissions) : "ask",
     chatBrowserPath: (cfg.get<string>("chat.browserPath") ?? "").trim(),

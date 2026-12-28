@@ -1,8 +1,8 @@
 {
   "$schema": "./schema/manifest.schema.json",
   "version": 1,
-  "updated": "2026-12-12",
-  "notes": "US- or EU-developed models only. Origin identifies the publisher, not training-data provenance. Source names and licenses checked against publisher model cards. Hardware defaults are conservative suggestions for a 32K context, not guarantees of available memory. Custom endpoints and models remain user-controlled.",
+  "updated": "2026-12-16",
+  "notes": "US- or EU-developed models only. Origin identifies the publisher, not training-data provenance. Source names and licenses checked against publisher model cards. Hardware defaults are conservative suggestions for profile-specific contexts, not guarantees of available memory. Custom endpoints and models remain user-controlled.",
   "models": [
     {
       "id": "granite-4.1-3b-base",
@@ -146,12 +146,90 @@
       },
       "verified": true,
       "notes": "Smaller reasoning and tool-calling alternative to Super. Ollama packages vary around 18-24 GB before runtime/context overhead. Explicit selection; use boolean thinking. NVIDIA publisher origin does not imply exclusively US training data."
+    },
+    {
+      "id": "granite-3.3-8b",
+      "displayName": "Granite 3.3 8B",
+      "vendor": "IBM",
+      "origin": "US",
+      "license": "Apache-2.0",
+      "roles": [
+        "chat",
+        "agent"
+      ],
+      "fim": false,
+      "toolCalling": true,
+      "contextTokens": 131072,
+      "approxSizeGb": 4.9,
+      "sources": {
+        "ollama": "granite3.3:8b",
+        "huggingface": "ibm-granite/granite-3.3-8b-instruct"
+      },
+      "verified": true
+    },
+    {
+      "id": "granite-3.3-2b",
+      "displayName": "Granite 3.3 2B",
+      "vendor": "IBM",
+      "origin": "US",
+      "license": "Apache-2.0",
+      "roles": [
+        "chat",
+        "agent"
+      ],
+      "fim": false,
+      "toolCalling": true,
+      "contextTokens": 131072,
+      "approxSizeGb": 1.5,
+      "sources": {
+        "ollama": "granite3.3:2b",
+        "huggingface": "ibm-granite/granite-3.3-2b-instruct"
+      },
+      "verified": true
     }
   ],
   "profiles": [
     {
+      "id": "lite",
+      "label": "Lite",
+      "match": {
+        "minSystemGb": 8
+      },
+      "runtime": "ollama",
+      "surfaces": {
+        "autocomplete": {
+          "model": "granite-4.1-3b-base"
+        },
+        "chat": {
+          "model": "granite-3.3-2b"
+        },
+        "agent": {
+          "model": "granite-3.3-2b"
+        }
+      }
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "match": {
+        "minSystemGb": 16
+      },
+      "runtime": "ollama",
+      "surfaces": {
+        "autocomplete": {
+          "model": "granite-4.1-3b-base"
+        },
+        "chat": {
+          "model": "granite-3.3-8b"
+        },
+        "agent": {
+          "model": "granite-3.3-8b"
+        }
+      }
+    },
+    {
       "id": "gpu-24gb",
-      "label": "32 GB+ Apple Silicon or a 24 GB+ GPU",
+      "label": "Pro",
       "match": {
         "minMemoryGb": 32,
         "orMinVramGb": 24
@@ -179,7 +257,7 @@
     },
     {
       "id": "workstation",
-      "label": "128 GB+ Apple Silicon or a 96 GB+ GPU",
+      "label": "Ultra",
       "match": {
         "minMemoryGb": 128,
         "orMinVramGb": 96

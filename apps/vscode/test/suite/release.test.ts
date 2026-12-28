@@ -57,6 +57,26 @@ suite("Release workflows (real VS Code host)", () => {
     panel?.dispose(); session?.dispose(); secretsChanged?.dispose(); await mock?.close();
   });
 
+  test("New clears the view and History resumes the previous chat", async () => {
+    await setupPanel();
+    send("Explain a binary tree");
+    await waitFor("done");
+    events.length = 0;
+    receive({ type: "clear" });
+    await waitFor("cleared");
+    const recent = await waitFor("recent");
+    assert.equal((recent.chats as { title: string }[])[0]!.title, "Explain a binary tree");
+    receive({ type: "history" });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    const restored = await waitFor("restore");
+    assert.deepEqual(restored.turns, [{ question: "Explain a binary tree", answer: "Done.", model: "mock-chat" }]);
+    send("Give an example");
+    await waitFor("done");
+    const requests = mock.requests.filter(r => r.path === "/api/chat");
+    assert.match(JSON.stringify(requests.at(-1)), /Explain a binary tree/);
+  });
+
   test("onboarding reports a missing selection without sending inference", async () => {
     await setupPanel({}, "ask", ""); send("Hello");
     assert.match(String((await waitFor("error")).message), /Choose an installed model/);

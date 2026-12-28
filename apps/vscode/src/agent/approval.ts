@@ -6,7 +6,7 @@
  * - readOnly: no edit or command tools at all.
  * - ask: every edit and command waits for the user (they can allow a kind for the rest of the chat).
  * - autoEdit: edits run straight away, commands wait.
- * - auto: edits and commands run straight away, except risky commands.
+ * - auto: edits and commands run without approval prompts.
  */
 export type Permissions = "readOnly" | "ask" | "autoEdit" | "auto";
 
@@ -22,8 +22,8 @@ export function approvalKind(tool: string): ApprovalKind | undefined {
 }
 
 /**
- * Commands that publish, delete or reach outside the machine. They always wait for the user,
- * whatever the permission mode or earlier "allow for this chat".
+ * Commands that publish, delete or reach outside the machine. They wait for the user in Ask first and Auto-edit,
+ * even after an earlier "allow for this chat".
  */
 const RISKY = [
   /\bgit\s+(push|reset\s+--hard|clean\b|checkout\s+--\s|restore\b|rebase\b|branch\s+-D|tag\b|commit\b|merge\b|stash\s+(drop|clear))/,
@@ -85,11 +85,11 @@ export function needsApproval(
   created?: ReadonlySet<string>,
 ): boolean {
   const kind = approvalKind(tool);
-  if (!kind) return false;
+  if (!kind || mode === "auto") return false;
   if (kind === "edit") return mode === "ask" && !allowed.has("edit");
   const command = typeof args.command === "string" ? args.command : "";
   if (isRiskyInChat(command, created)) return true;
-  return mode !== "auto" && !allowed.has("command");
+  return !allowed.has("command");
 }
 
 /** A short line-based diff of an edit for the approval card: removed lines with "-", added with "+". */

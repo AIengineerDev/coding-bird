@@ -34,7 +34,7 @@ export interface Assignment {
 export interface Profile {
   id: string;
   label: string;
-  match: { minMemoryGb?: number; orMinVramGb?: number };
+  match: { minSystemGb?: number; minMemoryGb?: number; orMinVramGb?: number };
   runtime: "ollama" | "llamacpp" | "openai";
   surfaces: Record<Surface, Assignment>;
 }
@@ -109,11 +109,12 @@ export function pickProfile(hw: Hardware, manifest: Manifest = BUNDLED_MANIFEST)
   const local = manifest.profiles.filter((p) => p.runtime !== "openai");
   let best: Profile | undefined;
   for (const p of local) {
-    const { minMemoryGb, orMinVramGb } = p.match;
+    const { minMemoryGb, orMinVramGb, minSystemGb } = p.match;
+    const systemOk = minSystemGb !== undefined && Number.isFinite(hw.memoryGb) && hw.memoryGb >= minSystemGb;
     const memOk = hw.appleSilicon === true && minMemoryGb !== undefined && hw.memoryGb >= minMemoryGb;
     const vramOk = orMinVramGb !== undefined && (hw.vramGb ?? 0) >= orMinVramGb;
     const model = manifest.models.find((m) => m.id === p.surfaces.chat.model);
-    if ((memOk || vramOk) && model?.verified && model.sources.ollama && model.toolCalling) best = p;
+    if ((systemOk || memOk || vramOk) && model?.verified && model.sources.ollama && model.toolCalling) best = p;
   }
   return best;
 }

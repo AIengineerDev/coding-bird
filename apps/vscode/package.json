@@ -1,8 +1,8 @@
 {
   "name": "coding-bird",
   "displayName": "Coding Bird",
-  "description": "Early-access, free local-first coding agent. Create and edit code, run tests and inspect Git with US/EU-developed open-weight model recommendations.",
-  "version": "0.1.1",
+  "description": "Free, local-first coding agent for VS Code. Create and edit code, run tests and inspect Git with US/EU-developed open-weight model recommendations.",
+  "version": "0.1.7",
   "publisher": "aiengineerdev",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -58,6 +58,12 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "codingbird.history",
+        "title": "Chat History",
+        "category": "Coding Bird",
+        "icon": "$(history)"
+      },
+      {
         "command": "codingbird.newChat",
         "title": "New Chat",
         "category": "Coding Bird",
@@ -110,18 +116,18 @@
         "codingbird.chat.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Model name from your backend. With the default local Ollama endpoint and up to 32K context, defaults are gpt-oss:20b on 32 GB+ Apple Silicon or a detected 24 GB+ NVIDIA GPU, and Nemotron on 128 GB+ Apple Silicon or a detected 96 GB+ GPU. Otherwise choose a model explicitly. No model is downloaded automatically."
+          "markdownDescription": "Leave blank for automatic local Ollama profiles. Lite uses Granite 2B on 8 GB, Standard uses Granite 8B on 16 GB or more. Pro and Ultra require suitable Apple Silicon or NVIDIA hardware. No models are downloaded automatically."
         },
         "codingbird.chat.contextTokens": {
           "type": "number",
           "default": 32768,
           "minimum": 2048,
-          "description": "Context window for chat, in tokens. Larger windows use much more memory; Ollama would otherwise pick its own default, which can be 256K tokens and tens of GB."
+          "description": "Context window in tokens. When unset, Lite uses 4096 and Standard uses 8192. Larger windows use much more memory; Ollama would otherwise pick its own default, which can be 256K tokens and tens of GB."
         },
         "codingbird.chat.think": {
           "type": "boolean",
           "default": true,
-          "description": "Let thinking models (such as Nemotron) reason before answering. The reasoning shows in a collapsible section of the chat panel. Ollama only."
+          "description": "Lite and Standard default to off. Let thinking models (such as Nemotron) reason before answering. The reasoning shows in a collapsible section of the chat panel. Ollama only."
         },
         "codingbird.chat.thinkEveryStep": {
           "type": "boolean",
@@ -144,12 +150,19 @@
         "codingbird.chat.keepAlive": {
           "type": "string",
           "default": "30m",
-          "markdownDescription": "How long Ollama keeps the chat model in memory after a message, e.g. `30m`, `2h` or `-1` for always. Large models take 20 seconds or more to load."
+          "markdownDescription": "Lite defaults to 1m and Standard to 5m. How long Ollama keeps the chat model in memory after a message, e.g. `30m`, `2h` or `-1` for always. Large models take 20 seconds or more to load."
         },
         "codingbird.chat.agent": {
           "type": "boolean",
           "default": true,
           "markdownDescription": "Let the chat model read the open workspace by itself: list, read and search files, and look at git status, the branch diff and the log. It also loads the workspace's own instructions (`CLAUDE.md`, `AGENTS.md`, Copilot and Cursor rules, `CONTRIBUTING.md`) into the conversation. Editing and commands are governed by `chat.permissions`. Needs a model with tool calling."
+        },
+        "codingbird.chat.maxMinutes": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 180,
+          "description": "Wall clock limit per chat request, including command execution and approval waits."
         },
         "codingbird.chat.maxSteps": {
           "type": "number",
@@ -170,7 +183,7 @@
             "Read only: the model can read and search, but not edit files or run commands",
             "Ask first: every edit and command waits for your OK in the chat panel",
             "Auto-edit: edits apply straight away; commands wait for your OK",
-            "Auto: edits and commands run immediately unless the command matches a risk check. These checks are best-effort, not a sandbox; use only with trusted projects."
+            "Auto: all edits and commands run without approval, including deletion, network access and publishing. Use only with trusted projects."
           ],
           "default": "ask",
           "markdownDescription": "Whether the chat model may edit files and run commands in the workspace, and what waits for your OK. Edits go through VS Code, so in a file open in the editor you can undo them with Cmd+Z."
@@ -214,6 +227,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "codingbird.history",
+          "when": "view == codingbird.chat",
+          "group": "navigation@1"
+        },
+        {
           "command": "codingbird.newChat",
           "when": "view == codingbird.chat",
           "group": "navigation"
@@ -227,7 +245,7 @@
     "typecheck": "tsc --noEmit -p .",
     "build:tests": "node esbuild.mjs --tests",
     "test:vscode": "node esbuild.mjs && node esbuild.mjs --tests && vscode-test",
-    "package": "cp ../../LICENSE . && node esbuild.mjs --production && vsce package --pre-release --no-dependencies -o coding-bird.vsix",
+    "package": "cp ../../LICENSE . && node esbuild.mjs --production && vsce package --no-dependencies -o coding-bird.vsix",
     "publish:vsce": "vsce publish --no-dependencies --packagePath coding-bird.vsix",
     "publish:ovsx": "ovsx publish coding-bird.vsix",
     "test:package": "node esbuild.mjs --tests && node test/package.mjs"

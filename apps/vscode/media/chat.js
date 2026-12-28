@@ -202,6 +202,7 @@
     send.textContent = b ? "Stop" : "Send";
     send.classList.toggle("stop", b);
     model.disabled = b;
+    $("new").disabled = b;
   }
 
   // ---------- events from the extension ----------
@@ -366,6 +367,34 @@
         current = null;
         setBusy(false);
         break;
+      case "recent": {
+        const empty = $("empty");
+        if (!empty) break;
+        empty.textContent = "";
+        const heading = document.createElement("button");
+        heading.className = "recentHeading";
+        heading.textContent = "Chat history";
+        heading.onclick = () => vscode.postMessage({ type: "history" });
+        empty.appendChild(heading);
+        if (!m.chats.length) empty.append("No saved chats in this workspace yet. Your next chat will appear here.");
+        for (const chat of m.chats) {
+          const row = document.createElement("button");
+          row.className = "recentChat";
+          row.textContent = chat.title;
+          row.title = new Date(chat.updated).toLocaleString();
+          row.onclick = () => vscode.postMessage({ type: "history", id: chat.id });
+          empty.appendChild(row);
+        }
+        break;
+      }
+      case "restore":
+        log.replaceChildren();
+        for (const turn of m.turns) {
+          add("user", `<div class="who">You</div><div class="body">${markdown(turn.question)}</div>`);
+          add("assistant", `<div class="who">${escapeHtml(turn.model)}</div><div class="body">${markdown(turn.answer)}</div>`);
+        }
+        scrollDown();
+        break;
       case "cleared":
         stopWorking(current);
         log.innerHTML = '<div id="empty">New conversation. Shift+Enter for a new line.</div>';
@@ -392,7 +421,7 @@
     meta.innerHTML =
       `${escapeHtml(state.endpoint)} · context ${Math.round(state.contextTokens / 1024)}K` +
       (state.agent ? " · reads workspace" : " · chat only") +
-      (state.fromProfile ? " · profile default" : "") +
+      (state.profileLabel ? " · " + escapeHtml(state.profileLabel) : "") +
       warn +
       ` · <a href="#" id="settings">Settings</a>`;
     $("settings").addEventListener("click", (e) => {
@@ -421,6 +450,7 @@
       submit();
     }
   });
+  $("history").addEventListener("click", () => vscode.postMessage({ type: "history" }));
   $("new").addEventListener("click", () => vscode.postMessage({ type: "clear" }));
   model.addEventListener("change", () => vscode.postMessage({ type: "setModel", model: model.value }));
   think.addEventListener("change", () => vscode.postMessage({ type: "setThink", think: think.checked }));

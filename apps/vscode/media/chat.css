@@ -10,13 +10,14 @@ body {
 }
 
 #bar {
+  flex-wrap: wrap;
   display: flex;
   gap: 6px;
   align-items: center;
   padding: 6px 8px 2px;
 }
 #model {
-  flex: 1;
+  flex: 1 1 110px;
   min-width: 0;
   background: var(--vscode-dropdown-background);
   color: var(--vscode-dropdown-foreground);
@@ -495,3 +496,7 @@ body.vscode-light .working:not([data-phase="approve"]) .working-label {
     color: CanvasText;
   }
 }
+
+#empty button { display:block; width:100%; background:transparent; color:var(--vscode-foreground); padding:8px; text-align:left; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#empty .recentHeading { color:var(--vscode-textLink-foreground); font-weight:600; }
+#empty button:hover { background:var(--vscode-list-hoverBackground); }
