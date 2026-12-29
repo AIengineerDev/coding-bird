@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4
+
+- Stable Marketplace release of the 0.1.7 build with Lite and Standard Ollama profiles, workspace chat history and Nemotron 3.5 Super editing improvements.
+- Ask first remains the default. Auto allows all commands, including deletion and publishing, without approval.
+
 ## 0.1.7
 
 - Improved local Nemotron 3.5 Super code edits with deterministic sampling, boundary checks and exact source matching guidance. Existing thinking preferences remain in effect.
