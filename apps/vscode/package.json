@@ -2,7 +2,7 @@
   "name": "coding-bird",
   "displayName": "Coding Bird",
   "description": "Free, local-first coding agent for VS Code. Create and edit code, run tests and inspect Git with US/EU-developed open-weight model recommendations.",
-  "version": "1.0.4",
+  "version": "0.1.4",
   "publisher": "aiengineerdev",
   "license": "MIT",
   "icon": "images/icon.png",
